@@ -32,6 +32,7 @@ Admins can resize/reset/import layouts, lock protected cells, and manage users. 
 - Assign stock name, SKU, quantity, and colour
 - Search stock or SKU
 - Click legend items to reselect mapped stock areas
+- Assistant logins see the legend as read-only; stock deletion is admin-only
 - Download a visual PNG image of the colour-coded grid
 - Shared database-backed save across devices
 - Login sessions with admin and assistant roles

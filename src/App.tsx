@@ -2023,7 +2023,7 @@ function App() {
                   const highlighted = searchTerm.trim() && searchMatches.has(stock.id);
 
                   return (
-                    <article key={stock.id} className={`legend-item ${highlighted ? "highlighted" : ""}`}>
+                    <article key={stock.id} className={`legend-item ${!isAdmin ? "read-only" : ""} ${highlighted ? "highlighted" : ""}`}>
                       <button
                         type="button"
                         className="legend-main"
@@ -2041,15 +2041,17 @@ function App() {
                       <div className="legend-meta">
                         {stock.quantity && <span>Qty {stock.quantity}</span>}
                       </div>
-                      <button
-                        type="button"
-                        className="icon-button danger"
-                        onClick={() => deleteStock(stock.id)}
-                        title="Delete stock"
-                        aria-label={`Delete ${stock.name}`}
-                      >
-                        <Trash2 size={16} aria-hidden="true" />
-                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="icon-button danger"
+                          onClick={() => deleteStock(stock.id)}
+                          title="Delete stock"
+                          aria-label={`Delete ${stock.name}`}
+                        >
+                          <Trash2 size={16} aria-hidden="true" />
+                        </button>
+                      )}
                     </article>
                   );
                 })

@@ -880,6 +880,10 @@ select:disabled {
   border-radius: 8px;
 }
 
+.legend-item.read-only {
+  padding-right: 10px;
+}
+
 .legend-item.highlighted {
   border-color: var(--coral);
   box-shadow: 0 0 0 3px rgba(222, 91, 67, 0.14);

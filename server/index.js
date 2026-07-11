@@ -152,9 +152,10 @@ app.put("/api/layout", requireAuth, (req, res) => {
       nextLayout.warehouseName !== currentLayout.warehouseName ||
       !lockedCellsMatch(nextLayout.lockedCells, currentLayout.lockedCells) ||
       !lockedCellContentsMatch(nextLayout.cells, currentLayout.cells, currentLayout.lockedCells) ||
-      !lockedStockDetailsMatch(nextLayout.stocks, currentLayout.stocks, currentLayout.cells, currentLayout.lockedCells))
+      !lockedStockDetailsMatch(nextLayout.stocks, currentLayout.stocks, currentLayout.cells, currentLayout.lockedCells) ||
+      !stockRecordsPreserved(nextLayout.stocks, currentLayout.stocks))
   ) {
-    res.status(403).json({ error: "Only admins can change the warehouse name, grid size, or locked cells." });
+    res.status(403).json({ error: "Only admins can change the warehouse name, grid size, locked cells, or remove legend stock." });
     return;
   }
 
@@ -494,6 +495,11 @@ function stockDetailsFingerprint(stock) {
   }
 
   return JSON.stringify([stock.name, stock.sku, stock.quantity, stock.zone, stock.notes, stock.color]);
+}
+
+function stockRecordsPreserved(nextStocks, currentStocks) {
+  const nextIds = new Set((nextStocks ?? []).map((stock) => stock.id));
+  return (currentStocks ?? []).every((stock) => nextIds.has(stock.id));
 }
 
 function normalizeStock(stock) {
