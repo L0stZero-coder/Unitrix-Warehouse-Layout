@@ -450,6 +450,12 @@ function App() {
   }
 
   function updateSharedLayout(updater: (current: WarehouseLayout) => WarehouseLayout, audit: SaveAudit) {
+    if (!isAdmin) {
+      setSyncStatus("error");
+      setSyncError("Only admins can change the warehouse map.");
+      return;
+    }
+
     setLayout((current) => {
       const next = updater(current);
       void persistLayout(next, audit);
@@ -533,8 +539,21 @@ function App() {
 
   function handleCellPointerDown(event: PointerEvent<HTMLButtonElement>, key: string) {
     event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
     setDragStart(key);
     setSelectedCells([key]);
+  }
+
+  function handleCellPointerMove(event: PointerEvent<HTMLButtonElement>) {
+    if (!dragStart) {
+      return;
+    }
+
+    const nextKey = getCellKeyFromPoint(event.clientX, event.clientY);
+
+    if (nextKey) {
+      setSelectedCells(getSelectionRectangle(dragStart, nextKey));
+    }
   }
 
   function handleCellPointerEnter(key: string) {
@@ -546,7 +565,14 @@ function App() {
   }
 
   function clearSelection() {
+    setDragStart(null);
     setSelectedCells([]);
+  }
+
+  function getCellKeyFromPoint(x: number, y: number) {
+    const element = document.elementFromPoint(x, y);
+    const cell = element?.closest<HTMLElement>("[data-cell-key]");
+    return cell?.dataset.cellKey ?? null;
   }
 
   function selectStockCells(stockId: string) {
@@ -578,7 +604,7 @@ function App() {
   }
 
   function applyStockToSelection() {
-    if (selectedCells.length === 0 || (!draft.name.trim() && !draft.sku.trim())) {
+    if (!isAdmin || selectedCells.length === 0 || (!draft.name.trim() && !draft.sku.trim())) {
       return;
     }
 
@@ -621,7 +647,7 @@ function App() {
   }
 
   function clearSelectedCells() {
-    if (selectedCells.length === 0) {
+    if (!isAdmin || selectedCells.length === 0) {
       return;
     }
 
@@ -641,6 +667,10 @@ function App() {
   }
 
   function deleteStock(stockId: string) {
+    if (!isAdmin) {
+      return;
+    }
+
     const stock = stockById.get(stockId);
 
     updateSharedLayout(
@@ -944,7 +974,7 @@ function App() {
               </label>
             </div>
 
-            {!isAdmin && <p className="notice">Assistants can update stock. Map settings are admin-only.</p>}
+            {!isAdmin && <p className="notice">View/search/select only. Admin login is required to change the map.</p>}
 
             <div className="stat-grid">
               <div>
@@ -971,7 +1001,7 @@ function App() {
 
             <label className="field">
               <span>Stock</span>
-              <select value={editingStockId ?? "new"} onChange={(event) => loadStock(event.target.value)}>
+              <select value={editingStockId ?? "new"} onChange={(event) => loadStock(event.target.value)} disabled={!isAdmin}>
                 <option value="new">New stock</option>
                 {layout.stocks.map((stock) => (
                   <option key={stock.id} value={stock.id}>
@@ -983,28 +1013,48 @@ function App() {
 
             <label className="field">
               <span>Name</span>
-              <input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+              <input
+                value={draft.name}
+                onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                disabled={!isAdmin}
+              />
             </label>
 
             <div className="field-row">
               <label className="field">
                 <span>SKU</span>
-                <input value={draft.sku} onChange={(event) => setDraft({ ...draft, sku: event.target.value })} />
+                <input
+                  value={draft.sku}
+                  onChange={(event) => setDraft({ ...draft, sku: event.target.value })}
+                  disabled={!isAdmin}
+                />
               </label>
               <label className="field">
                 <span>Qty</span>
-                <input value={draft.quantity} onChange={(event) => setDraft({ ...draft, quantity: event.target.value })} />
+                <input
+                  value={draft.quantity}
+                  onChange={(event) => setDraft({ ...draft, quantity: event.target.value })}
+                  disabled={!isAdmin}
+                />
               </label>
             </div>
 
             <label className="field">
               <span>Zone</span>
-              <input value={draft.zone} onChange={(event) => setDraft({ ...draft, zone: event.target.value })} />
+              <input
+                value={draft.zone}
+                onChange={(event) => setDraft({ ...draft, zone: event.target.value })}
+                disabled={!isAdmin}
+              />
             </label>
 
             <label className="field">
               <span>Notes</span>
-              <textarea value={draft.notes} onChange={(event) => setDraft({ ...draft, notes: event.target.value })} />
+              <textarea
+                value={draft.notes}
+                onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
+                disabled={!isAdmin}
+              />
             </label>
 
             <div className="field">
@@ -1019,6 +1069,7 @@ function App() {
                     onClick={() => setDraft({ ...draft, color })}
                     title={color}
                     aria-label={`Select ${color}`}
+                    disabled={!isAdmin}
                   >
                     {draft.color === color && <Check size={14} aria-hidden="true" />}
                   </button>
@@ -1029,17 +1080,18 @@ function App() {
                     type="color"
                     value={draft.color}
                     onChange={(event) => setDraft({ ...draft, color: event.target.value })}
+                    disabled={!isAdmin}
                   />
                 </label>
               </div>
             </div>
 
             <div className="button-row">
-              <button type="button" className="primary-button" onClick={applyStockToSelection}>
+              <button type="button" className="primary-button" onClick={applyStockToSelection} disabled={!isAdmin}>
                 <Check size={17} aria-hidden="true" />
                 Apply
               </button>
-              <button type="button" className="secondary-button" onClick={clearSelectedCells}>
+              <button type="button" className="secondary-button" onClick={clearSelectedCells} disabled={!isAdmin}>
                 <Eraser size={17} aria-hidden="true" />
                 Clear cells
               </button>
@@ -1136,6 +1188,7 @@ function App() {
                   <button
                     key={cell.key}
                     type="button"
+                    data-cell-key={cell.key}
                     className={`cell ${selected ? "selected" : ""} ${cell.stock ? "filled" : ""} ${
                       matchesSearch ? "search-match" : ""
                     } ${dimmed ? "dimmed" : ""}`}
@@ -1144,6 +1197,7 @@ function App() {
                       color: textColor,
                     }}
                     onPointerDown={(event) => handleCellPointerDown(event, cell.key)}
+                    onPointerMove={handleCellPointerMove}
                     onPointerEnter={() => handleCellPointerEnter(cell.key)}
                     title={title}
                     aria-label={title}
@@ -1199,7 +1253,8 @@ function App() {
                         type="button"
                         className="icon-button danger"
                         onClick={() => deleteStock(stock.id)}
-                        title="Delete stock"
+                        disabled={!isAdmin}
+                        title={isAdmin ? "Delete stock" : "Admins only"}
                         aria-label={`Delete ${stock.name}`}
                       >
                         <Trash2 size={16} aria-hidden="true" />

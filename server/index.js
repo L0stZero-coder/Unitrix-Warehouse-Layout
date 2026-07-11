@@ -141,15 +141,8 @@ app.put("/api/layout", requireAuth, (req, res) => {
     return;
   }
 
-  const currentLayout = getStoredLayout();
-
-  if (
-    req.user.role !== "admin" &&
-    (nextLayout.rows !== currentLayout.rows ||
-      nextLayout.cols !== currentLayout.cols ||
-      nextLayout.warehouseName !== currentLayout.warehouseName)
-  ) {
-    res.status(403).json({ error: "Only admins can change map settings." });
+  if (req.user.role !== "admin") {
+    res.status(403).json({ error: "Only admins can change the warehouse map." });
     return;
   }
 
