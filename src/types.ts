@@ -23,6 +23,15 @@ export type StockItem = {
 };
 
 export type AisleCellRole = "start" | "middle" | "end" | "single";
+export type AisleDirection = "vertical" | "horizontal";
+
+export type AisleCell = {
+  role: AisleCellRole;
+  direction: AisleDirection;
+  color: string;
+  label: string;
+  groupId: string;
+};
 
 export type WarehouseLayout = {
   version: 1;
@@ -31,7 +40,7 @@ export type WarehouseLayout = {
   cols: number;
   cells: Record<string, string>;
   lockedCells: Record<string, true>;
-  aisleCells: Record<string, AisleCellRole>;
+  aisleCells: Record<string, AisleCell>;
   stocks: StockItem[];
 };
 

@@ -20,6 +20,7 @@ const MIN_ROWS = 1;
 const MAX_ROWS = 100;
 const MIN_COLS = 1;
 const MAX_COLS = 100;
+const DEFAULT_AISLE_COLOR = "#ffc400";
 const CELL_ACTIVITY_ACTIONS = new Set(["assign_stock", "update_stock", "clear_cells", "delete_stock"]);
 
 const defaultLayout = {
@@ -464,7 +465,7 @@ function normalizeLayout(value) {
     .forEach(([key, aisle]) => {
       const match = /^(\d+):(\d+)$/.exec(key);
 
-      const normalizedAisle = normalizeAisleRole(aisle);
+      const normalizedAisle = normalizeAisleCell(key, aisle);
 
       if (!match || !normalizedAisle) {
         return;
@@ -502,7 +503,10 @@ function aisleCellsMatch(nextAisleCells, currentAisleCells) {
 
   return (
     nextEntries.length === currentEntries.length &&
-    nextEntries.every(([key, role], index) => key === currentEntries[index][0] && role === currentEntries[index][1])
+    nextEntries.every(
+      ([key, aisle], index) =>
+        key === currentEntries[index][0] && aisleCellFingerprint(aisle) === aisleCellFingerprint(currentEntries[index][1]),
+    )
   );
 }
 
@@ -513,12 +517,49 @@ function cellKeySetMatch(nextCells, currentCells) {
   return nextKeys.length === currentKeys.length && nextKeys.every((key, index) => key === currentKeys[index]);
 }
 
-function normalizeAisleRole(value) {
+function normalizeAisleCell(key, value) {
   if (value === "start" || value === "middle" || value === "end" || value === "single") {
-    return value;
+    return {
+      role: value,
+      direction: "vertical",
+      color: DEFAULT_AISLE_COLOR,
+      label: "",
+      groupId: key,
+    };
   }
 
-  return value === true ? "middle" : null;
+  if (value === true) {
+    return {
+      role: "middle",
+      direction: "vertical",
+      color: DEFAULT_AISLE_COLOR,
+      label: "",
+      groupId: key,
+    };
+  }
+
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const role = ["start", "middle", "end", "single"].includes(value.role) ? value.role : "middle";
+  const direction = value.direction === "horizontal" ? "horizontal" : "vertical";
+  const color = /^#[0-9a-f]{6}$/i.test(String(value.color ?? "")) ? String(value.color) : DEFAULT_AISLE_COLOR;
+
+  return {
+    role,
+    direction,
+    color,
+    label: sanitizeText(value.label, 28),
+    groupId: sanitizeText(value.groupId, 80) || key,
+  };
+}
+
+function aisleCellFingerprint(aisle) {
+  const normalized = normalizeAisleCell("", aisle);
+  return normalized
+    ? JSON.stringify([normalized.role, normalized.direction, normalized.color, normalized.label, normalized.groupId])
+    : "";
 }
 
 function lockedCellContentsMatch(nextCells, currentCells, lockedCells) {

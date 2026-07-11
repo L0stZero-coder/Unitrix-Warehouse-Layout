@@ -30,7 +30,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { ChangeEvent, FormEvent, PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, ChangeEvent, FormEvent, PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   createUser,
   getCurrentUser,
@@ -43,7 +43,8 @@ import {
   updateUser,
 } from "./api";
 import {
-  AisleCellRole,
+  AisleCell,
+  AisleDirection,
   AuditEntry,
   AuthUser,
   SaveAudit,
@@ -65,6 +66,7 @@ const MIN_ROWS = 1;
 const MAX_ROWS = 100;
 const MIN_COLS = 1;
 const MAX_COLS = 100;
+const defaultAisleColor = "#ffc400";
 
 const palette = [
   "#2f80ed",
@@ -200,30 +202,88 @@ function normalizeLayout(value: unknown): WarehouseLayout | null {
   };
 }
 
-function normalizeAisleCells(value: unknown): Record<string, AisleCellRole> {
+function normalizeAisleCells(value: unknown): Record<string, AisleCell> {
   if (!value || typeof value !== "object") {
     return {};
   }
 
   return Object.fromEntries(
-    Object.entries(value).flatMap(([key, role]) => {
-      if (role === "start" || role === "middle" || role === "end" || role === "single") {
-        return [[key, role]];
-      }
-
-      return role === true ? [[key, "middle" as AisleCellRole]] : [];
+    Object.entries(value).flatMap(([key, aisle]) => {
+      const normalized = normalizeAisleCell(key, aisle);
+      return normalized ? [[key, normalized]] : [];
     }),
   );
 }
 
-function createAisleSelection(keys: string[]) {
-  const roles: Record<string, AisleCellRole> = {};
+function normalizeAisleCell(key: string, value: unknown): AisleCell | null {
+  if (value === "start" || value === "middle" || value === "end" || value === "single") {
+    return {
+      role: value,
+      direction: "vertical",
+      color: defaultAisleColor,
+      label: "",
+      groupId: key,
+    };
+  }
+
+  if (value === true) {
+    return {
+      role: "middle",
+      direction: "vertical",
+      color: defaultAisleColor,
+      label: "",
+      groupId: key,
+    };
+  }
+
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const aisle = value as Partial<AisleCell>;
+  const role = aisle.role === "start" || aisle.role === "middle" || aisle.role === "end" || aisle.role === "single" ? aisle.role : "middle";
+  const direction = aisle.direction === "horizontal" ? "horizontal" : "vertical";
+  const color = /^#[0-9a-f]{6}$/i.test(String(aisle.color ?? "")) ? String(aisle.color) : defaultAisleColor;
+
+  return {
+    role,
+    direction,
+    color,
+    label: String(aisle.label ?? "").slice(0, 28),
+    groupId: String(aisle.groupId ?? key).slice(0, 80) || key,
+  };
+}
+
+function createAisleSelection(keys: string[], direction: AisleDirection, color: string, label: string) {
+  const roles: Record<string, AisleCell> = {};
+  const groupId = createId("aisle");
+  const cleanColor = /^#[0-9a-f]{6}$/i.test(color) ? color : defaultAisleColor;
+  const cleanLabel = label.trim().slice(0, 28);
 
   keys.forEach((key, index) => {
-    roles[key] = keys.length === 1 ? "single" : index === 0 ? "start" : index === keys.length - 1 ? "end" : "middle";
+    roles[key] = {
+      role: keys.length === 1 ? "single" : index === 0 ? "start" : index === keys.length - 1 ? "end" : "middle",
+      direction,
+      color: cleanColor,
+      label: cleanLabel,
+      groupId,
+    };
   });
 
   return roles;
+}
+
+function aisleGroupLabel(cells: Record<string, AisleCell>, groupId: string) {
+  const groupCells = Object.values(cells).filter((aisle) => aisle.groupId === groupId);
+  const labelled = groupCells.find((aisle) => aisle.label.trim());
+
+  return labelled?.label || "Aisle";
+}
+
+function aisleGroupKeys(cells: Record<string, AisleCell>, groupId: string) {
+  return Object.entries(cells)
+    .filter(([, aisle]) => aisle.groupId === groupId)
+    .map(([key]) => key);
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -320,6 +380,9 @@ function App() {
   const [gridMode, setGridMode] = useState<"pan" | "select">(() =>
     window.matchMedia?.("(pointer: coarse)").matches ? "pan" : "select",
   );
+  const [aisleDirection, setAisleDirection] = useState<AisleDirection>("vertical");
+  const [aisleLabel, setAisleLabel] = useState("");
+  const [aisleColor, setAisleColor] = useState(defaultAisleColor);
   const [draft, setDraft] = useState<StockDraft>(emptyDraft);
   const [editingStockId, setEditingStockId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
@@ -329,6 +392,9 @@ function App() {
   const [savedAt, setSavedAt] = useState("");
   const importInputRef = useRef<HTMLInputElement>(null);
   const scanImageInputRef = useRef<HTMLInputElement>(null);
+  const pointerStartKeyRef = useRef<string | null>(null);
+  const pointerMovedRef = useRef(false);
+  const pointerTypeRef = useRef("");
   const saveSequence = useRef(0);
   const syncStatusRef = useRef(syncStatus);
 
@@ -350,6 +416,17 @@ function App() {
   const selectedAisleCount = selectedCells.filter((key) => aisleSet.has(key)).length;
   const totalLockedCells = Object.keys(layout.lockedCells).length;
   const totalAisleCells = Object.keys(layout.aisleCells).length;
+  const selectedAisleGroups = useMemo(() => {
+    return Array.from(
+      new Set(
+        selectedCells
+          .map((key) => layout.aisleCells[key]?.groupId)
+          .filter((groupId): groupId is string => Boolean(groupId)),
+      ),
+    );
+  }, [layout.aisleCells, selectedCells]);
+  const selectedAisleGroupId = selectedAisleGroups.length === 1 ? selectedAisleGroups[0] : "";
+  const selectedAisleGroupName = selectedAisleGroupId ? aisleGroupLabel(layout.aisleCells, selectedAisleGroupId) : "";
 
   const selectedStockIds = useMemo(() => {
     const ids = new Set<string>();
@@ -370,14 +447,18 @@ function App() {
     for (let row = 1; row <= layout.rows; row += 1) {
       for (let col = 1; col <= layout.cols; col += 1) {
         const key = cellKey(row, col);
-        const aisleRole = layout.aisleCells[key];
-        const aisle = Boolean(aisleRole);
+        const aisleCell = layout.aisleCells[key];
+        const aisle = Boolean(aisleCell);
         next.push({
           key,
           row,
           col,
           aisle,
-          aisleRole,
+          aisleRole: aisleCell?.role,
+          aisleDirection: aisleCell?.direction,
+          aisleColor: aisleCell?.color,
+          aisleLabel: aisleCell?.label,
+          aisleGroupId: aisleCell?.groupId,
           locked: Boolean(layout.lockedCells[key]),
           stock: aisle ? undefined : stockById.get(layout.cells[key]),
         });
@@ -523,6 +604,17 @@ function App() {
 
   useEffect(() => {
     function stopDragging() {
+      const startKey = pointerStartKeyRef.current;
+
+      if (startKey && pointerTypeRef.current === "touch" && !pointerMovedRef.current) {
+        setSelectedCells((current) =>
+          current.includes(startKey) ? current.filter((key) => key !== startKey) : [...current, startKey],
+        );
+      }
+
+      pointerStartKeyRef.current = null;
+      pointerMovedRef.current = false;
+      pointerTypeRef.current = "";
       setDragStart(null);
     }
 
@@ -735,7 +827,7 @@ function App() {
       (current) => {
         const cells: Record<string, string> = {};
         const lockedCells: Record<string, true> = {};
-        const aisleCells: Record<string, AisleCellRole> = {};
+        const aisleCells: Record<string, AisleCell> = {};
 
         Object.entries(current.cells).forEach(([key, stockId]) => {
           const { row, col } = parseCellKey(key);
@@ -783,8 +875,14 @@ function App() {
 
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+    pointerStartKeyRef.current = key;
+    pointerMovedRef.current = false;
+    pointerTypeRef.current = event.pointerType;
     setDragStart(key);
-    setSelectedCells([key]);
+
+    if (event.pointerType !== "touch") {
+      setSelectedCells([key]);
+    }
   }
 
   function handleCellPointerMove(event: PointerEvent<HTMLButtonElement>) {
@@ -796,6 +894,9 @@ function App() {
     const nextKey = getCellKeyFromPoint(event.clientX, event.clientY);
 
     if (nextKey) {
+      if (nextKey !== pointerStartKeyRef.current) {
+        pointerMovedRef.current = true;
+      }
       setSelectedCells(getSelectionRectangle(dragStart, nextKey));
     }
   }
@@ -805,6 +906,9 @@ function App() {
       return;
     }
 
+    if (key !== pointerStartKeyRef.current) {
+      pointerMovedRef.current = true;
+    }
     setSelectedCells(getSelectionRectangle(dragStart, key));
   }
 
@@ -832,6 +936,48 @@ function App() {
     setGridMode("select");
     setSelectedCells([key]);
     scrollCellIntoView(key);
+  }
+
+  function selectSelectedRows() {
+    const rows = new Set(selectedCells.map((key) => parseCellKey(key).row));
+
+    if (rows.size === 0) {
+      return;
+    }
+
+    const keys = Array.from(rows).flatMap((row) =>
+      Array.from({ length: layout.cols }, (_, index) => cellKey(row, index + 1)),
+    );
+    setGridMode("select");
+    setSelectedCells(keys);
+    scrollCellIntoView(keys[0]);
+  }
+
+  function selectSelectedColumns() {
+    const cols = new Set(selectedCells.map((key) => parseCellKey(key).col));
+
+    if (cols.size === 0) {
+      return;
+    }
+
+    const keys = Array.from(cols).flatMap((col) =>
+      Array.from({ length: layout.rows }, (_, index) => cellKey(index + 1, col)),
+    );
+    setGridMode("select");
+    setSelectedCells(keys);
+    scrollCellIntoView(keys[0]);
+  }
+
+  function selectAisleGroup(groupId: string) {
+    const keys = aisleGroupKeys(layout.aisleCells, groupId);
+
+    if (keys.length === 0) {
+      return;
+    }
+
+    setGridMode("select");
+    setSelectedCells(keys);
+    scrollCellIntoView(keys[0]);
   }
 
   function selectStockCells(stockId: string) {
@@ -1177,7 +1323,7 @@ function App() {
         const cells = { ...current.cells };
         const lockedCells = { ...current.lockedCells };
         const aisleCells = { ...current.aisleCells };
-        const nextAisleRoles = createAisleSelection(selectedCells);
+        const nextAisleRoles = createAisleSelection(selectedCells, aisleDirection, aisleColor, aisleLabel);
 
         Object.entries(nextAisleRoles).forEach(([key, role]) => {
           aisleCells[key] = role;
@@ -1385,12 +1531,23 @@ function App() {
         const blockWidth = Math.max(8, Math.floor(cellSize * 0.28));
         const blockHeight = Math.max(5, Math.floor(cellSize * 0.16));
 
-        context.fillStyle = "#ffc400";
-        context.fillRect(x + cellSize / 2 - stripeWidth / 2, y, stripeWidth, cellSize);
+        context.fillStyle = cell.aisleColor ?? defaultAisleColor;
+
+        if (cell.aisleDirection === "horizontal") {
+          context.fillRect(x, y + cellSize / 2 - stripeWidth / 2, cellSize, stripeWidth);
+        } else {
+          context.fillRect(x + cellSize / 2 - stripeWidth / 2, y, stripeWidth, cellSize);
+        }
 
         if (cell.aisleRole !== "middle") {
           context.fillStyle = "#050505";
           context.fillRect(x + cellSize / 2 - blockWidth / 2, y + cellSize / 2 - blockHeight / 2, blockWidth, blockHeight);
+        }
+
+        if (cell.aisleLabel && (cell.aisleRole === "start" || cell.aisleRole === "single") && cellSize >= 34) {
+          context.fillStyle = "#172033";
+          context.font = "800 8px Inter, Arial, sans-serif";
+          context.fillText(cell.aisleLabel.slice(0, 6), x + cellSize / 2, y + cellSize - 6);
         }
       }
 
@@ -1980,6 +2137,24 @@ function App() {
               </p>
             )}
 
+            <div className="button-row compact-actions">
+              <button type="button" className="secondary-button" onClick={selectSelectedRows} disabled={selectedCells.length === 0}>
+                <Grid3X3 size={17} aria-hidden="true" />
+                Select row
+              </button>
+              <button type="button" className="secondary-button" onClick={selectSelectedColumns} disabled={selectedCells.length === 0}>
+                <Grid3X3 size={17} aria-hidden="true" />
+                Select column
+              </button>
+            </div>
+
+            {selectedAisleGroupId && (
+              <button type="button" className="secondary-button full-width-button" onClick={() => selectAisleGroup(selectedAisleGroupId)}>
+                <MapPinned size={17} aria-hidden="true" />
+                Select full {selectedAisleGroupName}
+              </button>
+            )}
+
             <label className="field">
               <span>Stock</span>
               <select value={editingStockId ?? "new"} onChange={(event) => loadStock(event.target.value)}>
@@ -2069,6 +2244,41 @@ function App() {
             )}
 
             {isAdmin && (
+              <div className="aisle-tools">
+                <div className="field">
+                  <span>Aisle direction</span>
+                  <div className="mode-toggle compact-toggle" aria-label="Aisle direction">
+                    <button
+                      type="button"
+                      className={aisleDirection === "vertical" ? "active" : ""}
+                      onClick={() => setAisleDirection("vertical")}
+                    >
+                      Vertical
+                    </button>
+                    <button
+                      type="button"
+                      className={aisleDirection === "horizontal" ? "active" : ""}
+                      onClick={() => setAisleDirection("horizontal")}
+                    >
+                      Horizontal
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <label className="field">
+                    <span>Aisle label</span>
+                    <input value={aisleLabel} maxLength={28} onChange={(event) => setAisleLabel(event.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>Aisle colour</span>
+                    <input type="color" value={aisleColor} onChange={(event) => setAisleColor(event.target.value)} />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {isAdmin && (
               <div className="button-row">
                 <button type="button" className="secondary-button" onClick={markSelectedAsAisles}>
                   <MapPinned size={17} aria-hidden="true" />
@@ -2126,26 +2336,32 @@ function App() {
                 const matchesSearch = cellSearchMatches.has(cell.key);
                 const dimmed = searchActive && !matchesSearch;
                 const textColor = cell.stock ? readableTextColor(cell.stock.color) : undefined;
-                const title = `${cellLabel(cell.row, cell.col)}${cell.aisle ? " | Aisle" : ""}${cell.locked ? " | Locked" : ""}${
+                const title = `${cellLabel(cell.row, cell.col)}${
+                  cell.aisle ? ` | ${cell.aisleLabel || "Aisle"} ${cell.aisleDirection}` : ""
+                }${cell.locked ? " | Locked" : ""}${
                   cell.stock ? ` | ${cell.stock.name} ${cell.stock.sku}` : ""
                 }`.trim();
+                const cellStyle = {
+                  backgroundColor: cell.aisle ? undefined : cell.stock?.color,
+                  color: cell.aisle ? undefined : textColor,
+                  "--aisle-color": cell.aisleColor,
+                } as CSSProperties;
 
                 return (
                   <button
                     key={cell.key}
                     type="button"
                     data-cell-key={cell.key}
-                    className={`cell ${selected ? "selected" : ""} ${cell.aisle ? `aisle aisle-${cell.aisleRole}` : ""} ${
+                    className={`cell ${selected ? "selected" : ""} ${
+                      cell.aisle ? `aisle aisle-${cell.aisleRole} aisle-${cell.aisleDirection}` : ""
+                    } ${
                       cell.locked ? "locked" : ""
                     } ${
                       cell.stock ? "filled" : ""
                     } ${
                       matchesSearch ? "search-match" : ""
                     } ${dimmed ? "dimmed" : ""}`}
-                    style={{
-                      backgroundColor: cell.aisle ? undefined : cell.stock?.color,
-                      color: cell.aisle ? undefined : textColor,
-                    }}
+                    style={cellStyle}
                     onPointerDown={(event) => handleCellPointerDown(event, cell.key)}
                     onPointerMove={handleCellPointerMove}
                     onPointerEnter={() => handleCellPointerEnter(cell.key)}
@@ -2155,6 +2371,9 @@ function App() {
                     {!cell.aisle && <span>{cellLabel(cell.row, cell.col)}</span>}
                     {cell.locked && !cell.aisle && <Lock className="cell-lock" size={10} aria-hidden="true" />}
                     {cell.stock && !cell.aisle && <strong>{cell.stock.sku || cell.stock.name.slice(0, 8)}</strong>}
+                    {cell.aisle && cell.aisleLabel && (cell.aisleRole === "start" || cell.aisleRole === "single") && (
+                      <span className="aisle-label">{cell.aisleLabel}</span>
+                    )}
                   </button>
                 );
               })}
