@@ -1,0 +1,534 @@
+import bcrypt from "bcryptjs";
+import express from "express";
+import fs from "node:fs";
+import crypto from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import initSqlJs from "sql.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const projectRoot = path.resolve(__dirname, "..");
+const dataDir = path.join(projectRoot, "data");
+const databasePath = path.join(dataDir, "unitrix.sqlite");
+const serveClient = process.argv.includes("--serve-client") || process.env.SERVE_CLIENT === "true";
+const port = Number(process.env.PORT ?? (serveClient ? 5176 : 5177));
+const SESSION_COOKIE = "unitrix_session";
+const SESSION_DAYS = 7;
+const DEFAULT_LAYOUT_ID = "default";
+const MIN_ROWS = 4;
+const MAX_ROWS = 40;
+const MIN_COLS = 4;
+const MAX_COLS = 60;
+
+const defaultLayout = {
+  version: 1,
+  warehouseName: "Unitrix Warehouse",
+  rows: 14,
+  cols: 22,
+  cells: {},
+  stocks: [],
+};
+
+fs.mkdirSync(dataDir, { recursive: true });
+
+const SQL = await initSqlJs({
+  locateFile: (file) => path.join(projectRoot, "node_modules", "sql.js", "dist", file),
+});
+
+const db = fs.existsSync(databasePath)
+  ? new SQL.Database(fs.readFileSync(databasePath))
+  : new SQL.Database();
+
+db.run(`
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'assistant')),
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS layouts (
+    id TEXT PRIMARY KEY,
+    state_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_log (
+    id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    user_id TEXT,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+  );
+`);
+
+seedDatabase();
+saveDatabase();
+
+const app = express();
+app.use(express.json({ limit: "2mb" }));
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.post("/api/auth/login", (req, res) => {
+  const username = normalizeUsername(req.body?.username);
+  const password = String(req.body?.password ?? "");
+  const user = get(
+    "SELECT id, name, username, password_hash, role FROM users WHERE username = ?",
+    [username],
+  );
+
+  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+    res.status(401).json({ error: "Invalid username or password." });
+    return;
+  }
+
+  const token = crypto.randomBytes(32).toString("hex");
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+
+  run(
+    "INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+    [token, user.id, expiresAt.toISOString(), now.toISOString()],
+  );
+  saveDatabase();
+  setSessionCookie(res, token, expiresAt);
+
+  res.json({ user: serializeUser(user) });
+});
+
+app.post("/api/auth/logout", requireAuth, (_req, res) => {
+  const token = getSessionToken(_req);
+
+  if (token) {
+    run("DELETE FROM sessions WHERE token = ?", [token]);
+    saveDatabase();
+  }
+
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+app.get("/api/me", requireAuth, (req, res) => {
+  res.json({ user: req.user });
+});
+
+app.get("/api/layout", requireAuth, (_req, res) => {
+  res.json({ layout: getStoredLayout() });
+});
+
+app.put("/api/layout", requireAuth, (req, res) => {
+  const nextLayout = normalizeLayout(req.body?.layout);
+
+  if (!nextLayout) {
+    res.status(400).json({ error: "Invalid warehouse layout." });
+    return;
+  }
+
+  const currentLayout = getStoredLayout();
+
+  if (
+    req.user.role !== "admin" &&
+    (nextLayout.rows !== currentLayout.rows ||
+      nextLayout.cols !== currentLayout.cols ||
+      nextLayout.warehouseName !== currentLayout.warehouseName)
+  ) {
+    res.status(403).json({ error: "Only admins can change map settings." });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  run("UPDATE layouts SET state_json = ?, updated_at = ?, updated_by = ? WHERE id = ?", [
+    JSON.stringify(nextLayout),
+    now,
+    req.user.id,
+    DEFAULT_LAYOUT_ID,
+  ]);
+  addAuditLog({
+    action: sanitizeAction(req.body?.action),
+    entity: "layout",
+    summary: sanitizeSummary(req.body?.summary),
+    userId: req.user.id,
+  });
+  saveDatabase();
+
+  res.json({ layout: nextLayout, history: getAuditHistory() });
+});
+
+app.get("/api/history", requireAuth, (_req, res) => {
+  res.json({ history: getAuditHistory() });
+});
+
+app.get("/api/users", requireAdmin, (_req, res) => {
+  res.json({
+    users: all("SELECT id, name, username, role, created_at FROM users ORDER BY created_at ASC"),
+  });
+});
+
+app.post("/api/users", requireAdmin, (req, res) => {
+  const name = sanitizeText(req.body?.name, 80) || "Warehouse user";
+  const username = normalizeUsername(req.body?.username);
+  const password = String(req.body?.password ?? "");
+  const role = req.body?.role === "admin" ? "admin" : "assistant";
+
+  if (!username || username.length < 3) {
+    res.status(400).json({ error: "Username must be at least 3 characters." });
+    return;
+  }
+
+  if (password.length < 8) {
+    res.status(400).json({ error: "Password must be at least 8 characters." });
+    return;
+  }
+
+  const id = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+
+  try {
+    run(
+      "INSERT INTO users (id, name, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [id, name, username, bcrypt.hashSync(password, 10), role, createdAt],
+    );
+  } catch {
+    res.status(409).json({ error: "That username is already in use." });
+    return;
+  }
+
+  addAuditLog({
+    action: "create_user",
+    entity: "user",
+    summary: `Created ${role} account for ${username}`,
+    userId: req.user.id,
+  });
+  saveDatabase();
+
+  res.status(201).json({
+    user: { id, name, username, role, created_at: createdAt },
+    users: all("SELECT id, name, username, role, created_at FROM users ORDER BY created_at ASC"),
+  });
+});
+
+if (serveClient) {
+  const distDir = path.join(projectRoot, "dist");
+  app.use(express.static(distDir));
+  app.get(/.*/, (_req, res) => {
+    res.sendFile(path.join(distDir, "index.html"));
+  });
+}
+
+app.listen(port, "0.0.0.0", () => {
+  const mode = serveClient ? "web app + API" : "API";
+  console.log(`Unitrix ${mode} listening on http://0.0.0.0:${port}`);
+});
+
+function seedDatabase() {
+  const now = new Date().toISOString();
+  const userCount = get("SELECT COUNT(*) AS count FROM users")?.count ?? 0;
+
+  if (Number(userCount) === 0) {
+    run(
+      "INSERT INTO users (id, name, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [
+        crypto.randomUUID(),
+        "Warehouse Admin",
+        "admin",
+        bcrypt.hashSync("Unitrix2026!", 10),
+        "admin",
+        now,
+      ],
+    );
+    run(
+      "INSERT INTO users (id, name, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [
+        crypto.randomUUID(),
+        "Warehouse Assistant",
+        "assistant",
+        bcrypt.hashSync("Warehouse2026!", 10),
+        "assistant",
+        now,
+      ],
+    );
+  }
+
+  const layoutCount = get("SELECT COUNT(*) AS count FROM layouts WHERE id = ?", [DEFAULT_LAYOUT_ID])?.count ?? 0;
+
+  if (Number(layoutCount) === 0) {
+    run("INSERT INTO layouts (id, state_json, updated_at, updated_by) VALUES (?, ?, ?, ?)", [
+      DEFAULT_LAYOUT_ID,
+      JSON.stringify(defaultLayout),
+      now,
+      null,
+    ]);
+    addAuditLog({
+      action: "create_layout",
+      entity: "layout",
+      summary: "Created the shared warehouse layout",
+      userId: null,
+    });
+  }
+}
+
+function requireAuth(req, res, next) {
+  const token = getSessionToken(req);
+
+  if (!token) {
+    res.status(401).json({ error: "Not signed in." });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const session = get(
+    `SELECT users.id, users.name, users.username, users.role, sessions.expires_at
+     FROM sessions
+     JOIN users ON users.id = sessions.user_id
+     WHERE sessions.token = ?`,
+    [token],
+  );
+
+  if (!session || session.expires_at <= now) {
+    run("DELETE FROM sessions WHERE token = ?", [token]);
+    saveDatabase();
+    clearSessionCookie(res);
+    res.status(401).json({ error: "Session expired." });
+    return;
+  }
+
+  req.user = serializeUser(session);
+  next();
+}
+
+function requireAdmin(req, res, next) {
+  requireAuth(req, res, () => {
+    if (req.user.role !== "admin") {
+      res.status(403).json({ error: "Admin access required." });
+      return;
+    }
+
+    next();
+  });
+}
+
+function getStoredLayout() {
+  const row = get("SELECT state_json FROM layouts WHERE id = ?", [DEFAULT_LAYOUT_ID]);
+  const parsed = row ? normalizeLayout(JSON.parse(row.state_json)) : null;
+  return parsed ?? defaultLayout;
+}
+
+function normalizeLayout(value) {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const rows = clamp(Number(value.rows), MIN_ROWS, MAX_ROWS);
+  const cols = clamp(Number(value.cols), MIN_COLS, MAX_COLS);
+
+  if (!Number.isFinite(rows) || !Number.isFinite(cols)) {
+    return null;
+  }
+
+  const stocks = Array.isArray(value.stocks)
+    ? value.stocks.slice(0, 500).map((stock) => normalizeStock(stock)).filter(Boolean)
+    : [];
+  const stockIds = new Set(stocks.map((stock) => stock.id));
+  const cells = {};
+  const sourceCells = value.cells && typeof value.cells === "object" ? value.cells : {};
+
+  Object.entries(sourceCells)
+    .slice(0, rows * cols)
+    .forEach(([key, stockId]) => {
+      const match = /^(\d+):(\d+)$/.exec(key);
+
+      if (!match || typeof stockId !== "string" || !stockIds.has(stockId)) {
+        return;
+      }
+
+      const row = Number(match[1]);
+      const col = Number(match[2]);
+
+      if (row >= 1 && row <= rows && col >= 1 && col <= cols) {
+        cells[key] = stockId;
+      }
+    });
+
+  return {
+    version: 1,
+    warehouseName: sanitizeText(value.warehouseName, 80) || "Unitrix Warehouse",
+    rows: Math.round(rows),
+    cols: Math.round(cols),
+    cells,
+    stocks,
+  };
+}
+
+function normalizeStock(stock) {
+  if (!stock || typeof stock !== "object") {
+    return null;
+  }
+
+  const id = sanitizeText(stock.id, 80) || crypto.randomUUID();
+
+  return {
+    id,
+    name: sanitizeText(stock.name, 100) || "Unnamed stock",
+    sku: sanitizeText(stock.sku, 80),
+    quantity: sanitizeText(stock.quantity, 40),
+    zone: sanitizeText(stock.zone, 80),
+    notes: sanitizeText(stock.notes, 500),
+    color: /^#[0-9a-f]{6}$/i.test(String(stock.color ?? "")) ? stock.color : "#2f80ed",
+    updatedAt: sanitizeText(stock.updatedAt, 40) || new Date().toISOString(),
+  };
+}
+
+function addAuditLog({ action, entity, summary, userId }) {
+  run("INSERT INTO audit_log (id, action, entity, summary, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?)", [
+    crypto.randomUUID(),
+    action,
+    entity,
+    summary,
+    userId,
+    new Date().toISOString(),
+  ]);
+}
+
+function getAuditHistory() {
+  return all(
+    `SELECT audit_log.id,
+            audit_log.action,
+            audit_log.entity,
+            audit_log.summary,
+            audit_log.created_at AS createdAt,
+            users.name AS userName,
+            users.username AS username
+     FROM audit_log
+     LEFT JOIN users ON users.id = audit_log.user_id
+     ORDER BY audit_log.created_at DESC
+     LIMIT 50`,
+  );
+}
+
+function saveDatabase() {
+  fs.writeFileSync(databasePath, Buffer.from(db.export()));
+}
+
+function run(sql, params = []) {
+  const statement = db.prepare(sql);
+
+  try {
+    statement.run(params);
+  } finally {
+    statement.free();
+  }
+}
+
+function get(sql, params = []) {
+  const statement = db.prepare(sql);
+
+  try {
+    statement.bind(params);
+    return statement.step() ? statement.getAsObject() : null;
+  } finally {
+    statement.free();
+  }
+}
+
+function all(sql, params = []) {
+  const statement = db.prepare(sql);
+  const rows = [];
+
+  try {
+    statement.bind(params);
+
+    while (statement.step()) {
+      rows.push(statement.getAsObject());
+    }
+
+    return rows;
+  } finally {
+    statement.free();
+  }
+}
+
+function getSessionToken(req) {
+  return parseCookies(req.headers.cookie ?? "")[SESSION_COOKIE];
+}
+
+function parseCookies(cookieHeader) {
+  return cookieHeader.split(";").reduce((cookies, item) => {
+    const [key, ...valueParts] = item.trim().split("=");
+
+    if (!key) {
+      return cookies;
+    }
+
+    cookies[key] = decodeURIComponent(valueParts.join("="));
+    return cookies;
+  }, {});
+}
+
+function setSessionCookie(res, token, expiresAt) {
+  const maxAge = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000));
+  res.setHeader(
+    "Set-Cookie",
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`,
+  );
+}
+
+function clearSessionCookie(res) {
+  res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`);
+}
+
+function serializeUser(user) {
+  return {
+    id: String(user.id),
+    name: String(user.name),
+    username: String(user.username),
+    role: user.role === "admin" ? "admin" : "assistant",
+  };
+}
+
+function normalizeUsername(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, "")
+    .slice(0, 40);
+}
+
+function sanitizeText(value, maxLength) {
+  return String(value ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, maxLength);
+}
+
+function sanitizeSummary(value) {
+  return sanitizeText(value, 160) || "Updated warehouse layout";
+}
+
+function sanitizeAction(value) {
+  return (
+    sanitizeText(value, 40)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "") || "update_layout"
+  );
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}

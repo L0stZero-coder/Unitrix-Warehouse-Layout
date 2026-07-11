@@ -1,42 +1,40 @@
 import {
   Boxes,
   Check,
+  Clock,
+  Database,
   Download,
   Eraser,
   FileDown,
   Grid3X3,
+  Lock,
+  LogIn,
+  LogOut,
   MapPinned,
   Palette,
   RefreshCcw,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
+  UserPlus,
+  Users,
+  Wifi,
+  WifiOff,
 } from "lucide-react";
-import { ChangeEvent, PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createUser,
+  getCurrentUser,
+  getHistory,
+  getLayout,
+  getUsers,
+  login,
+  logout,
+  saveLayout,
+} from "./api";
+import { AuditEntry, AuthUser, SaveAudit, StockDraft, StockItem, WarehouseLayout, WarehouseUser } from "./types";
 
-type StockItem = {
-  id: string;
-  name: string;
-  sku: string;
-  quantity: string;
-  zone: string;
-  notes: string;
-  color: string;
-  updatedAt: string;
-};
-
-type WarehouseLayout = {
-  version: 1;
-  warehouseName: string;
-  rows: number;
-  cols: number;
-  cells: Record<string, string>;
-  stocks: StockItem[];
-};
-
-type StockDraft = Omit<StockItem, "id" | "updatedAt">;
-
-const STORAGE_KEY = "unitrix-warehouse-layout-v1";
 const MIN_ROWS = 4;
 const MAX_ROWS = 40;
 const MIN_COLS = 4;
@@ -179,21 +177,42 @@ function csvValue(value: string) {
   return `"${value.replace(/"/g, '""')}"`;
 }
 
-function App() {
-  const [layout, setLayout] = useState<WarehouseLayout>(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
+function getErrorMessage(error: unknown) {
+  return error instanceof Error ? error.message : "Something went wrong.";
+}
 
-    if (!stored) {
-      return createInitialLayout();
-    }
-
-    try {
-      const parsed = normalizeLayout(JSON.parse(stored));
-      return parsed ?? createInitialLayout();
-    } catch {
-      return createInitialLayout();
-    }
+function formatTime(value: string) {
+  return new Date(value).toLocaleString([], {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
   });
+}
+
+function App() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [loginForm, setLoginForm] = useState({ username: "admin", password: "" });
+  const [loginError, setLoginError] = useState("");
+  const [layout, setLayout] = useState<WarehouseLayout>(createInitialLayout);
+  const [history, setHistory] = useState<AuditEntry[]>([]);
+  const [users, setUsers] = useState<WarehouseUser[]>([]);
+  const [newUser, setNewUser] = useState<{
+    name: string;
+    username: string;
+    password: string;
+    role: "admin" | "assistant";
+  }>({
+    name: "",
+    username: "",
+    password: "",
+    role: "assistant",
+  });
+  const [teamError, setTeamError] = useState("");
+  const [loadingLayout, setLoadingLayout] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [syncError, setSyncError] = useState("");
   const [selectedCells, setSelectedCells] = useState<string[]>([]);
   const [dragStart, setDragStart] = useState<string | null>(null);
   const [draft, setDraft] = useState<StockDraft>(emptyDraft);
@@ -201,6 +220,10 @@ function App() {
   const [searchTerm, setSearchTerm] = useState("");
   const [savedAt, setSavedAt] = useState("");
   const importInputRef = useRef<HTMLInputElement>(null);
+  const saveSequence = useRef(0);
+  const syncStatusRef = useRef(syncStatus);
+
+  const isAdmin = user?.role === "admin";
 
   const stockById = useMemo(() => {
     return new Map(layout.stocks.map((stock) => [stock.id, stock]));
@@ -264,14 +287,36 @@ function App() {
   const totalCells = layout.rows * layout.cols;
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
-    setSavedAt(
-      new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-    );
-  }, [layout]);
+    async function restoreSession() {
+      try {
+        const response = await getCurrentUser();
+        setUser(response.user);
+        await loadWorkspace(response.user);
+      } catch {
+        setUser(null);
+      } finally {
+        setAuthChecked(true);
+      }
+    }
+
+    void restoreSession();
+  }, []);
+
+  useEffect(() => {
+    syncStatusRef.current = syncStatus;
+  }, [syncStatus]);
+
+  useEffect(() => {
+    if (!user) {
+      return;
+    }
+
+    const interval = window.setInterval(() => {
+      void refreshSharedData();
+    }, 15000);
+
+    return () => window.clearInterval(interval);
+  }, [user]);
 
   useEffect(() => {
     function stopDragging() {
@@ -313,36 +358,170 @@ function App() {
       return;
     }
 
-    if (selectedStockIds.size === 0) {
-      setEditingStockId(null);
-      setDraft({ ...emptyDraft, color: palette[layout.stocks.length % palette.length] });
-      return;
-    }
-
     setEditingStockId(null);
     setDraft({ ...emptyDraft, color: palette[layout.stocks.length % palette.length] });
   }, [layout.stocks.length, selectedCells, selectedStockIds, stockById]);
 
+  async function loadWorkspace(nextUser = user) {
+    if (!nextUser) {
+      return;
+    }
+
+    setLoadingLayout(true);
+    setSyncError("");
+
+    try {
+      const [layoutResponse, historyResponse, usersResponse] = await Promise.all([
+        getLayout(),
+        getHistory(),
+        nextUser.role === "admin" ? getUsers() : Promise.resolve({ users: [] }),
+      ]);
+
+      setLayout(layoutResponse.layout);
+      setHistory(historyResponse.history);
+      setUsers(usersResponse.users);
+      setSavedAt(
+        new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      );
+      setSyncStatus("saved");
+    } catch (error) {
+      setSyncStatus("error");
+      setSyncError(getErrorMessage(error));
+    } finally {
+      setLoadingLayout(false);
+    }
+  }
+
+  async function refreshSharedData() {
+    if (syncStatusRef.current === "saving") {
+      return;
+    }
+
+    try {
+      const [layoutResponse, historyResponse] = await Promise.all([getLayout(), getHistory()]);
+      setLayout(layoutResponse.layout);
+      setHistory(historyResponse.history);
+      setSavedAt(
+        new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      );
+
+      if (syncStatusRef.current !== "error") {
+        setSyncStatus("saved");
+      }
+    } catch (error) {
+      setSyncStatus("error");
+      setSyncError(getErrorMessage(error));
+    }
+  }
+
+  async function handleLogin(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoginError("");
+
+    try {
+      const response = await login(loginForm.username, loginForm.password);
+      setUser(response.user);
+      await loadWorkspace(response.user);
+      setLoginForm({ username: response.user.username, password: "" });
+    } catch (error) {
+      setLoginError(getErrorMessage(error));
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await logout();
+    } catch {
+      // Local state still needs to clear if the session was already gone.
+    }
+
+    setUser(null);
+    setHistory([]);
+    setUsers([]);
+    setSelectedCells([]);
+    setEditingStockId(null);
+    setDraft(emptyDraft);
+  }
+
+  function updateSharedLayout(updater: (current: WarehouseLayout) => WarehouseLayout, audit: SaveAudit) {
+    setLayout((current) => {
+      const next = updater(current);
+      void persistLayout(next, audit);
+      return next;
+    });
+  }
+
+  async function persistLayout(nextLayout: WarehouseLayout, audit: SaveAudit) {
+    const sequence = saveSequence.current + 1;
+    saveSequence.current = sequence;
+    setSyncStatus("saving");
+    setSyncError("");
+
+    try {
+      const response = await saveLayout(nextLayout, audit);
+
+      if (sequence === saveSequence.current) {
+        setLayout(response.layout);
+        setHistory(response.history);
+        setSavedAt(
+          new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        );
+        setSyncStatus("saved");
+      }
+    } catch (error) {
+      if (sequence === saveSequence.current) {
+        setSyncStatus("error");
+        setSyncError(getErrorMessage(error));
+      }
+    }
+  }
+
   function updateLayoutName(value: string) {
-    setLayout((current) => ({ ...current, warehouseName: value }));
+    if (!isAdmin) {
+      return;
+    }
+
+    updateSharedLayout((current) => ({ ...current, warehouseName: value }), {
+      action: "update_name",
+      summary: `Renamed warehouse to ${value || "Untitled warehouse"}`,
+    });
   }
 
   function resizeWarehouse(nextRows: number, nextCols: number) {
+    if (!isAdmin) {
+      return;
+    }
+
     const rows = clamp(nextRows, MIN_ROWS, MAX_ROWS);
     const cols = clamp(nextCols, MIN_COLS, MAX_COLS);
 
-    setLayout((current) => {
-      const cells: Record<string, string> = {};
+    updateSharedLayout(
+      (current) => {
+        const cells: Record<string, string> = {};
 
-      Object.entries(current.cells).forEach(([key, stockId]) => {
-        const { row, col } = parseCellKey(key);
-        if (row <= rows && col <= cols) {
-          cells[key] = stockId;
-        }
-      });
+        Object.entries(current.cells).forEach(([key, stockId]) => {
+          const { row, col } = parseCellKey(key);
+          if (row <= rows && col <= cols) {
+            cells[key] = stockId;
+          }
+        });
 
-      return { ...current, rows, cols, cells };
-    });
+        return { ...current, rows, cols, cells };
+      },
+      {
+        action: "resize_map",
+        summary: `Resized map to ${rows} rows by ${cols} columns`,
+      },
+    );
 
     setSelectedCells((current) =>
       current.filter((key) => {
@@ -416,48 +595,74 @@ function App() {
       updatedAt: now,
     };
 
-    setLayout((current) => {
-      const cells = { ...current.cells };
-      selectedCells.forEach((key) => {
-        cells[key] = stockId;
-      });
+    updateSharedLayout(
+      (current) => {
+        const cells = { ...current.cells };
+        selectedCells.forEach((key) => {
+          cells[key] = stockId;
+        });
 
-      const existing = current.stocks.some((item) => item.id === stockId);
-      const stocks = existing
-        ? current.stocks.map((item) => (item.id === stockId ? stock : item))
-        : [...current.stocks, stock];
+        const existing = current.stocks.some((item) => item.id === stockId);
+        const stocks = existing
+          ? current.stocks.map((item) => (item.id === stockId ? stock : item))
+          : [...current.stocks, stock];
 
-      return { ...current, cells, stocks };
-    });
+        return { ...current, cells, stocks };
+      },
+      {
+        action: editingStockId ? "update_stock" : "assign_stock",
+        summary: `${editingStockId ? "Updated" : "Assigned"} ${stock.name} to ${selectedCells.length} cell${
+          selectedCells.length === 1 ? "" : "s"
+        }`,
+      },
+    );
 
     setEditingStockId(stockId);
   }
 
   function clearSelectedCells() {
-    setLayout((current) => {
-      const cells = { ...current.cells };
-      selectedCells.forEach((key) => {
-        delete cells[key];
-      });
-      return { ...current, cells };
-    });
+    if (selectedCells.length === 0) {
+      return;
+    }
+
+    updateSharedLayout(
+      (current) => {
+        const cells = { ...current.cells };
+        selectedCells.forEach((key) => {
+          delete cells[key];
+        });
+        return { ...current, cells };
+      },
+      {
+        action: "clear_cells",
+        summary: `Cleared ${selectedCells.length} selected cell${selectedCells.length === 1 ? "" : "s"}`,
+      },
+    );
   }
 
   function deleteStock(stockId: string) {
-    setLayout((current) => {
-      const cells = { ...current.cells };
-      Object.entries(cells).forEach(([key, assignedStockId]) => {
-        if (assignedStockId === stockId) {
-          delete cells[key];
-        }
-      });
+    const stock = stockById.get(stockId);
 
-      return {
-        ...current,
-        cells,
-        stocks: current.stocks.filter((stock) => stock.id !== stockId),
-      };
-    });
+    updateSharedLayout(
+      (current) => {
+        const cells = { ...current.cells };
+        Object.entries(cells).forEach(([key, assignedStockId]) => {
+          if (assignedStockId === stockId) {
+            delete cells[key];
+          }
+        });
+
+        return {
+          ...current,
+          cells,
+          stocks: current.stocks.filter((item) => item.id !== stockId),
+        };
+      },
+      {
+        action: "delete_stock",
+        summary: `Deleted ${stock?.name ?? "stock"} from the map`,
+      },
+    );
 
     if (editingStockId === stockId) {
       setEditingStockId(null);
@@ -466,13 +671,20 @@ function App() {
   }
 
   function resetMap() {
-    const confirmed = window.confirm("Reset this warehouse layout?");
+    if (!isAdmin) {
+      return;
+    }
+
+    const confirmed = window.confirm("Reset this warehouse layout for every user?");
 
     if (!confirmed) {
       return;
     }
 
-    setLayout(createInitialLayout());
+    updateSharedLayout(() => createInitialLayout(), {
+      action: "reset_map",
+      summary: "Reset the shared warehouse layout",
+    });
     setSelectedCells([]);
     setEditingStockId(null);
     setDraft(emptyDraft);
@@ -519,7 +731,7 @@ function App() {
     const file = event.target.files?.[0];
     event.target.value = "";
 
-    if (!file) {
+    if (!file || !isAdmin) {
       return;
     }
 
@@ -534,7 +746,10 @@ function App() {
           return;
         }
 
-        setLayout(imported);
+        updateSharedLayout(() => imported, {
+          action: "import_layout",
+          summary: "Imported a warehouse layout JSON file",
+        });
         setSelectedCells([]);
         setEditingStockId(null);
         setDraft(emptyDraft);
@@ -544,6 +759,77 @@ function App() {
     };
 
     reader.readAsText(file);
+  }
+
+  async function createTeamMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setTeamError("");
+
+    try {
+      const response = await createUser(newUser);
+      setUsers(response.users);
+      setNewUser({ name: "", username: "", password: "", role: "assistant" });
+      const historyResponse = await getHistory();
+      setHistory(historyResponse.history);
+    } catch (error) {
+      setTeamError(getErrorMessage(error));
+    }
+  }
+
+  if (!authChecked) {
+    return (
+      <main className="auth-shell">
+        <section className="login-card">
+          <div className="brand-mark">
+            <MapPinned size={24} aria-hidden="true" />
+          </div>
+          <h1>Unitrix Warehouse Layout</h1>
+          <p>Connecting to the shared warehouse database.</p>
+        </section>
+      </main>
+    );
+  }
+
+  if (!user) {
+    return (
+      <main className="auth-shell">
+        <form className="login-card" onSubmit={handleLogin}>
+          <div className="brand-mark">
+            <Lock size={24} aria-hidden="true" />
+          </div>
+          <h1>Warehouse Sign In</h1>
+          <p>Use a warehouse assistant or admin account to open the shared map.</p>
+
+          <label className="field">
+            <span>Username</span>
+            <input
+              value={loginForm.username}
+              onChange={(event) => setLoginForm({ ...loginForm, username: event.target.value })}
+              autoComplete="username"
+            />
+          </label>
+
+          <label className="field">
+            <span>Password</span>
+            <input
+              value={loginForm.password}
+              onChange={(event) => setLoginForm({ ...loginForm, password: event.target.value })}
+              type="password"
+              autoComplete="current-password"
+            />
+          </label>
+
+          {loginError && <p className="notice error">{loginError}</p>}
+
+          <button type="submit" className="primary-button">
+            <LogIn size={17} aria-hidden="true" />
+            Sign in
+          </button>
+
+          <p className="credential-hint">First run: admin / Unitrix2026! or assistant / Warehouse2026!</p>
+        </form>
+      </main>
+    );
   }
 
   return (
@@ -570,7 +856,21 @@ function App() {
         </label>
 
         <div className="top-actions">
-          <button type="button" className="ghost-button" onClick={() => importInputRef.current?.click()}>
+          <span className={`sync-pill ${syncStatus}`}>
+            {syncStatus === "error" ? <WifiOff size={15} aria-hidden="true" /> : <Wifi size={15} aria-hidden="true" />}
+            {syncStatus === "saving" ? "Saving" : syncStatus === "error" ? "Offline" : "Shared"}
+          </span>
+          <span className="user-pill">
+            <ShieldCheck size={15} aria-hidden="true" />
+            {user.name} ({user.role})
+          </span>
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={() => importInputRef.current?.click()}
+            disabled={!isAdmin}
+            title={isAdmin ? "Import layout" : "Admins only"}
+          >
             <Upload size={17} aria-hidden="true" />
             Import
           </button>
@@ -582,12 +882,24 @@ function App() {
             <FileDown size={17} aria-hidden="true" />
             CSV
           </button>
-          <button type="button" className="icon-button" onClick={resetMap} title="Reset map" aria-label="Reset map">
+          <button
+            type="button"
+            className="icon-button"
+            onClick={resetMap}
+            disabled={!isAdmin}
+            title={isAdmin ? "Reset map" : "Admins only"}
+            aria-label="Reset map"
+          >
             <RefreshCcw size={18} aria-hidden="true" />
+          </button>
+          <button type="button" className="icon-button" onClick={handleLogout} title="Sign out" aria-label="Sign out">
+            <LogOut size={18} aria-hidden="true" />
           </button>
           <input ref={importInputRef} className="hidden-input" type="file" accept="application/json" onChange={importJson} />
         </div>
       </header>
+
+      {syncError && <p className="global-notice">{syncError}</p>}
 
       <section className="workspace">
         <aside className="control-panel">
@@ -595,11 +907,16 @@ function App() {
             <div className="panel-heading">
               <Grid3X3 size={18} aria-hidden="true" />
               <h2>Map</h2>
+              {loadingLayout && <span className="count-pill">Loading</span>}
             </div>
 
             <label className="field">
               <span>Warehouse</span>
-              <input value={layout.warehouseName} onChange={(event) => updateLayoutName(event.target.value)} />
+              <input
+                value={layout.warehouseName}
+                onChange={(event) => updateLayoutName(event.target.value)}
+                disabled={!isAdmin}
+              />
             </label>
 
             <div className="field-row">
@@ -610,6 +927,7 @@ function App() {
                   min={MIN_ROWS}
                   max={MAX_ROWS}
                   type="number"
+                  disabled={!isAdmin}
                   onChange={(event) => resizeWarehouse(Number(event.target.value), layout.cols)}
                 />
               </label>
@@ -620,10 +938,13 @@ function App() {
                   min={MIN_COLS}
                   max={MAX_COLS}
                   type="number"
+                  disabled={!isAdmin}
                   onChange={(event) => resizeWarehouse(layout.rows, Number(event.target.value))}
                 />
               </label>
             </div>
+
+            {!isAdmin && <p className="notice">Assistants can update stock. Map settings are admin-only.</p>}
 
             <div className="stat-grid">
               <div>
@@ -724,13 +1045,74 @@ function App() {
               </button>
             </div>
           </section>
+
+          {isAdmin && (
+            <section className="panel-block">
+              <div className="panel-heading">
+                <Users size={18} aria-hidden="true" />
+                <h2>Team</h2>
+              </div>
+
+              <div className="team-list">
+                {users.map((teamUser) => (
+                  <div className="team-user" key={teamUser.id}>
+                    <strong>{teamUser.name}</strong>
+                    <span>
+                      {teamUser.username} | {teamUser.role}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <form className="team-form" onSubmit={createTeamMember}>
+                <label className="field">
+                  <span>Name</span>
+                  <input value={newUser.name} onChange={(event) => setNewUser({ ...newUser, name: event.target.value })} />
+                </label>
+                <div className="field-row">
+                  <label className="field">
+                    <span>Username</span>
+                    <input
+                      value={newUser.username}
+                      onChange={(event) => setNewUser({ ...newUser, username: event.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Role</span>
+                    <select
+                      value={newUser.role}
+                      onChange={(event) =>
+                        setNewUser({ ...newUser, role: event.target.value === "admin" ? "admin" : "assistant" })
+                      }
+                    >
+                      <option value="assistant">Assistant</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </label>
+                </div>
+                <label className="field">
+                  <span>Password</span>
+                  <input
+                    value={newUser.password}
+                    type="password"
+                    onChange={(event) => setNewUser({ ...newUser, password: event.target.value })}
+                  />
+                </label>
+                {teamError && <p className="notice error">{teamError}</p>}
+                <button type="submit" className="secondary-button">
+                  <UserPlus size={17} aria-hidden="true" />
+                  Add user
+                </button>
+              </form>
+            </section>
+          )}
         </aside>
 
         <section className="map-area" aria-label="Warehouse grid">
           <div className="map-toolbar">
             <div>
               <h2>{layout.warehouseName}</h2>
-              <p>{savedAt ? `Saved ${savedAt}` : "Saved"}</p>
+              <p>{savedAt ? `Synced ${savedAt}` : "Shared database"}</p>
             </div>
             <button type="button" className="secondary-button" onClick={clearSelection}>
               <Eraser size={17} aria-hidden="true" />
@@ -775,55 +1157,83 @@ function App() {
           </div>
         </section>
 
-        <aside className="legend-panel">
-          <div className="panel-heading">
-            <Palette size={18} aria-hidden="true" />
-            <h2>Legend</h2>
-          </div>
+        <aside className="right-panel">
+          <section className="legend-panel">
+            <div className="panel-heading">
+              <Palette size={18} aria-hidden="true" />
+              <h2>Legend</h2>
+            </div>
 
-          <div className="legend-list">
-            {layout.stocks.length === 0 ? (
-              <div className="empty-state">
-                <Boxes size={30} aria-hidden="true" />
-                <p>No stock assigned</p>
-              </div>
-            ) : (
-              layout.stocks.map((stock) => {
-                const count = stockCounts.get(stock.id) ?? 0;
-                const highlighted = searchTerm.trim() && searchMatches.has(stock.id);
+            <div className="legend-list">
+              {layout.stocks.length === 0 ? (
+                <div className="empty-state">
+                  <Boxes size={30} aria-hidden="true" />
+                  <p>No stock assigned</p>
+                </div>
+              ) : (
+                layout.stocks.map((stock) => {
+                  const count = stockCounts.get(stock.id) ?? 0;
+                  const highlighted = searchTerm.trim() && searchMatches.has(stock.id);
 
-                return (
-                  <article key={stock.id} className={`legend-item ${highlighted ? "highlighted" : ""}`}>
-                    <button
-                      type="button"
-                      className="legend-main"
-                      onClick={() => selectStockCells(stock.id)}
-                      title="Select cells"
-                    >
-                      <span className="legend-swatch" style={{ backgroundColor: stock.color }} />
-                      <span>
-                        <strong>{stock.name}</strong>
-                        <small>{stock.sku || "No SKU"} | {count} cells</small>
-                      </span>
-                    </button>
-                    <div className="legend-meta">
-                      {stock.quantity && <span>Qty {stock.quantity}</span>}
-                      {stock.zone && <span>{stock.zone}</span>}
-                    </div>
-                    <button
-                      type="button"
-                      className="icon-button danger"
-                      onClick={() => deleteStock(stock.id)}
-                      title="Delete stock"
-                      aria-label={`Delete ${stock.name}`}
-                    >
-                      <Trash2 size={16} aria-hidden="true" />
-                    </button>
+                  return (
+                    <article key={stock.id} className={`legend-item ${highlighted ? "highlighted" : ""}`}>
+                      <button
+                        type="button"
+                        className="legend-main"
+                        onClick={() => selectStockCells(stock.id)}
+                        title="Select cells"
+                      >
+                        <span className="legend-swatch" style={{ backgroundColor: stock.color }} />
+                        <span>
+                          <strong>{stock.name}</strong>
+                          <small>
+                            {stock.sku || "No SKU"} | {count} cells
+                          </small>
+                        </span>
+                      </button>
+                      <div className="legend-meta">
+                        {stock.quantity && <span>Qty {stock.quantity}</span>}
+                        {stock.zone && <span>{stock.zone}</span>}
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-button danger"
+                        onClick={() => deleteStock(stock.id)}
+                        title="Delete stock"
+                        aria-label={`Delete ${stock.name}`}
+                      >
+                        <Trash2 size={16} aria-hidden="true" />
+                      </button>
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          </section>
+
+          <section className="history-panel">
+            <div className="panel-heading">
+              <Clock size={18} aria-hidden="true" />
+              <h2>Activity</h2>
+            </div>
+            <div className="history-list">
+              {history.length === 0 ? (
+                <div className="empty-state compact">
+                  <Database size={24} aria-hidden="true" />
+                  <p>No activity yet</p>
+                </div>
+              ) : (
+                history.map((entry) => (
+                  <article className="history-item" key={entry.id}>
+                    <strong>{entry.summary}</strong>
+                    <span>
+                      {entry.userName ?? "System"} | {formatTime(entry.createdAt)}
+                    </span>
                   </article>
-                );
-              })
-            )}
-          </div>
+                ))
+              )}
+            </div>
+          </section>
         </aside>
       </section>
     </main>
