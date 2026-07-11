@@ -26,6 +26,7 @@ import {
   ScanLine,
   Trash2,
   Unlock,
+  Undo2,
   Upload,
   UserPlus,
   Users,
@@ -81,6 +82,7 @@ const MIN_ROWS = 1;
 const MAX_ROWS = 100;
 const MIN_COLS = 1;
 const MAX_COLS = 100;
+const UNDO_LIMIT = 25;
 const defaultAisleColor = "#ffc400";
 
 const palette = [
@@ -115,6 +117,16 @@ function createInitialLayout(): WarehouseLayout {
     lockedCells: {},
     aisleCells: {},
     stocks: [],
+  };
+}
+
+function cloneLayout(layout: WarehouseLayout): WarehouseLayout {
+  return {
+    ...layout,
+    cells: { ...layout.cells },
+    lockedCells: { ...layout.lockedCells },
+    aisleCells: Object.fromEntries(Object.entries(layout.aisleCells).map(([key, aisle]) => [key, { ...aisle }])),
+    stocks: layout.stocks.map((stock) => ({ ...stock })),
   };
 }
 
@@ -427,6 +439,7 @@ function App() {
   const [syncError, setSyncError] = useState("");
   const [selectedCells, setSelectedCells] = useState<string[]>([]);
   const [copiedCells, setCopiedCells] = useState<CopiedCells | null>(null);
+  const [undoStack, setUndoStack] = useState<WarehouseLayout[]>([]);
   const [dragStart, setDragStart] = useState<string | null>(null);
   const [gridMode, setGridMode] = useState<"pan" | "select">(() =>
     window.matchMedia?.("(pointer: coarse)").matches ? "pan" : "select",
@@ -592,6 +605,7 @@ function App() {
   const canApplyGridSize =
     isAdmin && (gridSizeDraft.rows !== String(layout.rows) || gridSizeDraft.cols !== String(layout.cols));
   const canPasteCopiedCells = Boolean(copiedCells && selectedCells.length > 0);
+  const canUndoLayout = undoStack.length > 0 && syncStatus !== "saving";
 
   useEffect(() => {
     async function restoreSession() {
@@ -731,6 +745,7 @@ function App() {
       ]);
 
       setLayout(layoutResponse.layout);
+      setUndoStack([]);
       setHistory(historyResponse.history);
       setUsers(usersResponse.users);
       setSavedAt(
@@ -801,6 +816,7 @@ function App() {
     setHistory([]);
     setUsers([]);
     setSelectedCells([]);
+    setUndoStack([]);
     setEditingStockId(null);
     setDraft(emptyDraft);
     setScanTerm("");
@@ -828,7 +844,9 @@ function App() {
 
   function updateSharedLayout(updater: (current: WarehouseLayout) => WarehouseLayout, audit: SaveAudit) {
     setLayout((current) => {
+      const snapshot = cloneLayout(current);
       const next = updater(current);
+      setUndoStack((stack) => [...stack, snapshot].slice(-UNDO_LIMIT));
       void persistLayout(next, audit);
       return next;
     });
@@ -860,6 +878,84 @@ function App() {
         setSyncError(getErrorMessage(error));
       }
     }
+  }
+
+  function createUndoLayout(previousLayout: WarehouseLayout) {
+    if (isAdmin) {
+      return cloneLayout(previousLayout);
+    }
+
+    const current = cloneLayout(layout);
+    const previous = cloneLayout(previousLayout);
+    const previousStockIds = new Set(previous.stocks.map((stock) => stock.id));
+    const lockedStockIds = new Set(
+      Object.keys(current.lockedCells)
+        .map((key) => current.cells[key])
+        .filter((stockId): stockId is string => Boolean(stockId)),
+    );
+    const currentStockById = new Map(current.stocks.map((stock) => [stock.id, stock]));
+    const stocks = [
+      ...previous.stocks,
+      ...current.stocks.filter((stock) => !previousStockIds.has(stock.id)),
+    ].map((stock) => ({ ...(lockedStockIds.has(stock.id) ? currentStockById.get(stock.id) ?? stock : stock) }));
+    const stockIds = new Set(stocks.map((stock) => stock.id));
+    const cells: Record<string, string> = {};
+
+    Object.entries(previous.cells).forEach(([key, stockId]) => {
+      const { row, col } = parseCellKey(key);
+
+      if (row >= 1 && row <= current.rows && col >= 1 && col <= current.cols && !current.aisleCells[key] && stockIds.has(stockId)) {
+        cells[key] = stockId;
+      }
+    });
+
+    Object.keys(current.lockedCells).forEach((key) => {
+      const stockId = current.cells[key];
+
+      if (stockId && stockIds.has(stockId)) {
+        cells[key] = stockId;
+      } else {
+        delete cells[key];
+      }
+    });
+
+    Object.keys(current.aisleCells).forEach((key) => {
+      delete cells[key];
+    });
+
+    return {
+      ...previous,
+      warehouseName: current.warehouseName,
+      rows: current.rows,
+      cols: current.cols,
+      cells,
+      lockedCells: current.lockedCells,
+      aisleCells: current.aisleCells,
+      stocks,
+    };
+  }
+
+  function undoLastLayoutChange() {
+    const previousLayout = undoStack[undoStack.length - 1];
+
+    if (!previousLayout || syncStatus === "saving") {
+      return;
+    }
+
+    const nextLayout = createUndoLayout(previousLayout);
+    setUndoStack((stack) => stack.slice(0, -1));
+    setLayout(nextLayout);
+    setSelectedCells((current) =>
+      current.filter((key) => {
+        const { row, col } = parseCellKey(key);
+        return row >= 1 && row <= nextLayout.rows && col >= 1 && col <= nextLayout.cols;
+      }),
+    );
+    void persistLayout(nextLayout, {
+      action: "undo_layout",
+      summary: `${user?.name ?? "User"} undid the last layout change`,
+    });
+    setQuickMessage("Undid last change");
   }
 
   function updateLayoutName(value: string) {
@@ -2561,6 +2657,10 @@ function App() {
                   Select
                 </button>
               </div>
+              <button type="button" className="secondary-button" onClick={undoLastLayoutChange} disabled={!canUndoLayout}>
+                <Undo2 size={17} aria-hidden="true" />
+                Undo
+              </button>
               <button type="button" className="secondary-button" onClick={clearSelection}>
                 <Eraser size={17} aria-hidden="true" />
                 Clear selection
