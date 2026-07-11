@@ -28,7 +28,7 @@ Admins can resize/reset/import layouts, lock protected cells, and manage users. 
 ## Features
 
 - Drag-select warehouse grid cells, with mobile tap-to-add/remove selection and quick row/column selection
-- Copy and paste selected stock cell patterns to another part of the grid
+- Copy and paste selected stock and aisle cell patterns to another part of the grid
 - Admin-only aisle marking for selected cells with vertical or horizontal lanes, labels, custom colours, and black endpoint blocks
 - Select a whole saved aisle again from any selected aisle cell
 - Mobile quick search, SKU/barcode entry, camera-image scan fallback, and stock move workflow

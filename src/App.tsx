@@ -68,6 +68,7 @@ type CopiedCell = {
   rowOffset: number;
   colOffset: number;
   stockId: string | null;
+  aisle: AisleCell | null;
 };
 
 type CopiedCells = {
@@ -1212,11 +1213,13 @@ function App() {
     const cellsToCopy = selectedCells
       .map((key) => {
         const { row, col } = parseCellKey(key);
+        const aisle = layout.aisleCells[key];
 
         return {
           rowOffset: row - bounds.minRow,
           colOffset: col - bounds.minCol,
-          stockId: layout.cells[key] ?? null,
+          stockId: aisle ? null : layout.cells[key] ?? null,
+          aisle: aisle ? { ...aisle } : null,
         };
       })
       .sort((a, b) => a.rowOffset - b.rowOffset || a.colOffset - b.colOffset);
@@ -1245,7 +1248,15 @@ function App() {
       return;
     }
 
-    const missingCopiedStock = copiedCells.cells.some((cell) => cell.stockId && !stockById.has(cell.stockId));
+    const copiedAisleCount = copiedCells.cells.filter((cell) => cell.aisle).length;
+
+    if (copiedAisleCount > 0 && !isAdmin) {
+      setSyncStatus("error");
+      setSyncError("Only admins can paste copied aisle cells.");
+      return;
+    }
+
+    const missingCopiedStock = copiedCells.cells.some((cell) => !cell.aisle && cell.stockId && !stockById.has(cell.stockId));
 
     if (missingCopiedStock) {
       setSyncStatus("error");
@@ -1261,9 +1272,15 @@ function App() {
         return [];
       }
 
-      return [{ key: cellKey(row, col), stockId: copiedCell.stockId }];
+      return [{ key: cellKey(row, col), copiedCell }];
     });
-    const editableTargets = pasteTargets.filter(({ key }) => !layout.aisleCells[key] && (isAdmin || !layout.lockedCells[key]));
+    const editableTargets = pasteTargets.filter(({ key, copiedCell }) => {
+      if (isAdmin) {
+        return true;
+      }
+
+      return !copiedCell.aisle && !layout.aisleCells[key] && !layout.lockedCells[key];
+    });
 
     if (editableTargets.length === 0) {
       setSyncStatus("error");
@@ -1271,23 +1288,48 @@ function App() {
       return;
     }
 
+    const editableAisleCount = editableTargets.filter(({ copiedCell }) => copiedCell.aisle).length;
+    const onlyPastingAisles = editableAisleCount > 0 && editableAisleCount === editableTargets.length;
+
     updateSharedLayout(
       (current) => {
         const cells = { ...current.cells };
+        const lockedCells = { ...current.lockedCells };
+        const aisleCells = { ...current.aisleCells };
         const stockIds = new Set(current.stocks.map((stock) => stock.id));
+        const pastedAisleGroups = new Map<string, string>();
 
-        editableTargets.forEach(({ key, stockId }) => {
-          if (stockId && stockIds.has(stockId)) {
-            cells[key] = stockId;
+        editableTargets.forEach(({ key, copiedCell }) => {
+          if (copiedCell.aisle) {
+            const sourceGroupId = copiedCell.aisle.groupId || key;
+            let targetGroupId = pastedAisleGroups.get(sourceGroupId);
+
+            if (!targetGroupId) {
+              targetGroupId = createId("aisle");
+              pastedAisleGroups.set(sourceGroupId, targetGroupId);
+            }
+
+            aisleCells[key] = { ...copiedCell.aisle, groupId: targetGroupId };
+            delete cells[key];
+            delete lockedCells[key];
+            return;
+          }
+
+          if (isAdmin) {
+            delete aisleCells[key];
+          }
+
+          if (copiedCell.stockId && stockIds.has(copiedCell.stockId)) {
+            cells[key] = copiedCell.stockId;
           } else {
             delete cells[key];
           }
         });
 
-        return { ...current, cells };
+        return { ...current, cells, lockedCells, aisleCells };
       },
       {
-        action: "assign_stock",
+        action: onlyPastingAisles ? "mark_aisles" : "assign_stock",
         summary: `${user?.name ?? "User"} pasted copied cells to ${formatCellSelection(editableTargets.map(({ key }) => key))}`,
       },
     );
