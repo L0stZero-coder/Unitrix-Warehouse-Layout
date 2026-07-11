@@ -23,18 +23,18 @@ The first run creates two starter accounts:
 - Admin: `admin` / `Unitrix2026!`
 - Assistant: `assistant` / `Warehouse2026!`
 
-Admins can resize/reset/import layouts, create users, and change stock placement. Assistants can view, search, select, and export the map.
+Admins can resize/reset/import layouts and create users. Assistants can add/remove selected stock cells and update stock details. Warehouse name and grid size are admin-only.
 
 ## Features
 
 - Drag-select warehouse grid cells
-- Assign stock name, SKU, quantity, zone, notes, and colour
-- Search stock, SKU, zone, or notes
+- Assign stock name, SKU, quantity, and colour
+- Search stock or SKU
 - Click legend items to reselect mapped stock areas
 - Shared database-backed save across devices
 - Login sessions with admin and assistant roles
-- Admin team/user creation
-- Activity history showing who changed what and when
+- Admin-only `/staff` page for user creation and username, role, or password edits
+- Admin-only activity history for completed cell changes
 - Periodic refresh for multi-user updates
 - Import and export JSON layouts
 - Export a CSV stock map

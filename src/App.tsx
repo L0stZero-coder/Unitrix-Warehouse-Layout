@@ -11,6 +11,7 @@ import {
   LogIn,
   LogOut,
   MapPinned,
+  Move,
   Palette,
   RefreshCcw,
   Search,
@@ -32,13 +33,14 @@ import {
   login,
   logout,
   saveLayout,
+  updateUser,
 } from "./api";
 import { AuditEntry, AuthUser, SaveAudit, StockDraft, StockItem, WarehouseLayout, WarehouseUser } from "./types";
 
-const MIN_ROWS = 4;
-const MAX_ROWS = 40;
-const MIN_COLS = 4;
-const MAX_COLS = 60;
+const MIN_ROWS = 1;
+const MAX_ROWS = 100;
+const MIN_COLS = 1;
+const MAX_COLS = 100;
 
 const palette = [
   "#2f80ed",
@@ -101,6 +103,27 @@ function columnName(index: number) {
 
 function cellLabel(row: number, col: number) {
   return `${columnName(col)}${row}`;
+}
+
+function formatCellSelection(keys: string[]) {
+  const labels = keys
+    .map(parseCellKey)
+    .sort((a, b) => a.row - b.row || a.col - b.col)
+    .map(({ row, col }) => cellLabel(row, col));
+
+  if (labels.length === 0) {
+    return "no cells";
+  }
+
+  if (labels.length === 1) {
+    return labels[0];
+  }
+
+  if (labels.length <= 5) {
+    return `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+  }
+
+  return `${labels.slice(0, 5).join(", ")} and ${labels.length - 5} more cells`;
 }
 
 function getSelectionRectangle(startKey: string, endKey: string) {
@@ -209,12 +232,19 @@ function App() {
     password: "",
     role: "assistant",
   });
+  const [userEdits, setUserEdits] = useState<
+    Record<string, { username: string; password: string; role: "admin" | "assistant" }>
+  >({});
   const [teamError, setTeamError] = useState("");
+  const [path, setPath] = useState(window.location.pathname);
   const [loadingLayout, setLoadingLayout] = useState(false);
   const [syncStatus, setSyncStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [syncError, setSyncError] = useState("");
   const [selectedCells, setSelectedCells] = useState<string[]>([]);
   const [dragStart, setDragStart] = useState<string | null>(null);
+  const [gridMode, setGridMode] = useState<"pan" | "select">(() =>
+    window.matchMedia?.("(pointer: coarse)").matches ? "pan" : "select",
+  );
   const [draft, setDraft] = useState<StockDraft>(emptyDraft);
   const [editingStockId, setEditingStockId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
@@ -224,6 +254,7 @@ function App() {
   const syncStatusRef = useRef(syncStatus);
 
   const isAdmin = user?.role === "admin";
+  const currentPage = isAdmin && path === "/staff" ? "staff" : "map";
 
   const stockById = useMemo(() => {
     return new Map(layout.stocks.map((stock) => [stock.id, stock]));
@@ -266,11 +297,7 @@ function App() {
 
     return new Set(
       layout.stocks
-        .filter((stock) =>
-          [stock.name, stock.sku, stock.zone, stock.notes].some((value) =>
-            value.toLowerCase().includes(term),
-          ),
-        )
+        .filter((stock) => [stock.name, stock.sku].some((value) => value.toLowerCase().includes(term)))
         .map((stock) => stock.id),
     );
   }, [layout.stocks, searchTerm]);
@@ -305,6 +332,37 @@ function App() {
   useEffect(() => {
     syncStatusRef.current = syncStatus;
   }, [syncStatus]);
+
+  useEffect(() => {
+    function handlePopState() {
+      setPath(window.location.pathname);
+    }
+
+    window.addEventListener("popstate", handlePopState);
+
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  useEffect(() => {
+    setUserEdits(
+      Object.fromEntries(
+        users.map((teamUser) => [
+          teamUser.id,
+          {
+            username: teamUser.username,
+            password: "",
+            role: teamUser.role,
+          },
+        ]),
+      ),
+    );
+  }, [users]);
+
+  useEffect(() => {
+    if (currentPage === "staff" && isAdmin) {
+      void refreshUsers();
+    }
+  }, [currentPage, isAdmin]);
 
   useEffect(() => {
     if (!user) {
@@ -373,7 +431,7 @@ function App() {
     try {
       const [layoutResponse, historyResponse, usersResponse] = await Promise.all([
         getLayout(),
-        getHistory(),
+        nextUser.role === "admin" ? getHistory() : Promise.resolve({ history: [] }),
         nextUser.role === "admin" ? getUsers() : Promise.resolve({ users: [] }),
       ]);
 
@@ -401,7 +459,10 @@ function App() {
     }
 
     try {
-      const [layoutResponse, historyResponse] = await Promise.all([getLayout(), getHistory()]);
+      const [layoutResponse, historyResponse] = await Promise.all([
+        getLayout(),
+        user?.role === "admin" ? getHistory() : Promise.resolve({ history: [] }),
+      ]);
       setLayout(layoutResponse.layout);
       setHistory(historyResponse.history);
       setSavedAt(
@@ -449,13 +510,25 @@ function App() {
     setDraft(emptyDraft);
   }
 
-  function updateSharedLayout(updater: (current: WarehouseLayout) => WarehouseLayout, audit: SaveAudit) {
+  function navigate(nextPath: string) {
+    window.history.pushState({}, "", nextPath);
+    setPath(nextPath);
+  }
+
+  async function refreshUsers() {
     if (!isAdmin) {
-      setSyncStatus("error");
-      setSyncError("Only admins can change the warehouse map.");
       return;
     }
 
+    try {
+      const response = await getUsers();
+      setUsers(response.users);
+    } catch (error) {
+      setTeamError(getErrorMessage(error));
+    }
+  }
+
+  function updateSharedLayout(updater: (current: WarehouseLayout) => WarehouseLayout, audit: SaveAudit) {
     setLayout((current) => {
       const next = updater(current);
       void persistLayout(next, audit);
@@ -538,6 +611,10 @@ function App() {
   }
 
   function handleCellPointerDown(event: PointerEvent<HTMLButtonElement>, key: string) {
+    if (gridMode !== "select") {
+      return;
+    }
+
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     setDragStart(key);
@@ -545,10 +622,11 @@ function App() {
   }
 
   function handleCellPointerMove(event: PointerEvent<HTMLButtonElement>) {
-    if (!dragStart) {
+    if (gridMode !== "select" || !dragStart) {
       return;
     }
 
+    event.preventDefault();
     const nextKey = getCellKeyFromPoint(event.clientX, event.clientY);
 
     if (nextKey) {
@@ -557,7 +635,7 @@ function App() {
   }
 
   function handleCellPointerEnter(key: string) {
-    if (!dragStart) {
+    if (gridMode !== "select" || !dragStart) {
       return;
     }
 
@@ -604,7 +682,7 @@ function App() {
   }
 
   function applyStockToSelection() {
-    if (!isAdmin || selectedCells.length === 0 || (!draft.name.trim() && !draft.sku.trim())) {
+    if (selectedCells.length === 0 || (!draft.name.trim() && !draft.sku.trim())) {
       return;
     }
 
@@ -637,9 +715,7 @@ function App() {
       },
       {
         action: editingStockId ? "update_stock" : "assign_stock",
-        summary: `${editingStockId ? "Updated" : "Assigned"} ${stock.name} to ${selectedCells.length} cell${
-          selectedCells.length === 1 ? "" : "s"
-        }`,
+        summary: `${user?.name ?? "User"} changed ${formatCellSelection(selectedCells)} to ${stock.name}`,
       },
     );
 
@@ -647,7 +723,7 @@ function App() {
   }
 
   function clearSelectedCells() {
-    if (!isAdmin || selectedCells.length === 0) {
+    if (selectedCells.length === 0) {
       return;
     }
 
@@ -661,17 +737,16 @@ function App() {
       },
       {
         action: "clear_cells",
-        summary: `Cleared ${selectedCells.length} selected cell${selectedCells.length === 1 ? "" : "s"}`,
+        summary: `${user?.name ?? "User"} cleared ${formatCellSelection(selectedCells)}`,
       },
     );
   }
 
   function deleteStock(stockId: string) {
-    if (!isAdmin) {
-      return;
-    }
-
     const stock = stockById.get(stockId);
+    const affectedCells = Object.entries(layout.cells)
+      .filter(([, assignedStockId]) => assignedStockId === stockId)
+      .map(([key]) => key);
 
     updateSharedLayout(
       (current) => {
@@ -690,7 +765,10 @@ function App() {
       },
       {
         action: "delete_stock",
-        summary: `Deleted ${stock?.name ?? "stock"} from the map`,
+        summary:
+          affectedCells.length > 0
+            ? `${user?.name ?? "User"} removed ${stock?.name ?? "stock"} from ${formatCellSelection(affectedCells)}`
+            : `${user?.name ?? "User"} deleted ${stock?.name ?? "stock"}`,
       },
     );
 
@@ -731,7 +809,7 @@ function App() {
 
   function exportCsv() {
     const rows = [
-      ["Location", "Row", "Column", "Stock", "SKU", "Quantity", "Zone", "Notes", "Colour"].map(csvValue),
+      ["Location", "Row", "Column", "Stock", "SKU", "Quantity", "Colour"].map(csvValue),
     ];
 
     cells.forEach((cell) => {
@@ -743,8 +821,6 @@ function App() {
           cell.stock?.name ?? "",
           cell.stock?.sku ?? "",
           cell.stock?.quantity ?? "",
-          cell.stock?.zone ?? "",
-          cell.stock?.notes ?? "",
           cell.stock?.color ?? "",
         ].map(csvValue),
       );
@@ -799,6 +875,25 @@ function App() {
       const response = await createUser(newUser);
       setUsers(response.users);
       setNewUser({ name: "", username: "", password: "", role: "assistant" });
+      const historyResponse = await getHistory();
+      setHistory(historyResponse.history);
+    } catch (error) {
+      setTeamError(getErrorMessage(error));
+    }
+  }
+
+  async function saveTeamMember(userId: string) {
+    const draft = userEdits[userId];
+
+    if (!draft) {
+      return;
+    }
+
+    setTeamError("");
+
+    try {
+      const response = await updateUser(userId, draft);
+      setUsers(response.users);
       const historyResponse = await getHistory();
       setHistory(historyResponse.history);
     } catch (error) {
@@ -875,15 +970,22 @@ function App() {
           </div>
         </div>
 
-        <label className="search-box">
-          <Search size={18} aria-hidden="true" />
-          <input
-            value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
-            placeholder="Search stock, SKU, zone"
-            type="search"
-          />
-        </label>
+        {currentPage === "map" ? (
+          <label className="search-box">
+            <Search size={18} aria-hidden="true" />
+            <input
+              value={searchTerm}
+              onChange={(event) => setSearchTerm(event.target.value)}
+              placeholder="Search stock or SKU"
+              type="search"
+            />
+          </label>
+        ) : (
+          <div className="page-context">
+            <Users size={18} aria-hidden="true" />
+            <span>Staff and roles</span>
+          </div>
+        )}
 
         <div className="top-actions">
           <span className={`sync-pill ${syncStatus}`}>
@@ -894,43 +996,174 @@ function App() {
             <ShieldCheck size={15} aria-hidden="true" />
             {user.name} ({user.role})
           </span>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={() => importInputRef.current?.click()}
-            disabled={!isAdmin}
-            title={isAdmin ? "Import layout" : "Admins only"}
-          >
-            <Upload size={17} aria-hidden="true" />
-            Import
-          </button>
-          <button type="button" className="ghost-button" onClick={exportJson}>
-            <Download size={17} aria-hidden="true" />
-            JSON
-          </button>
-          <button type="button" className="ghost-button" onClick={exportCsv}>
-            <FileDown size={17} aria-hidden="true" />
-            CSV
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            onClick={resetMap}
-            disabled={!isAdmin}
-            title={isAdmin ? "Reset map" : "Admins only"}
-            aria-label="Reset map"
-          >
-            <RefreshCcw size={18} aria-hidden="true" />
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={() => navigate(currentPage === "staff" ? "/" : "/staff")}
+            >
+              {currentPage === "staff" ? <MapPinned size={17} aria-hidden="true" /> : <Users size={17} aria-hidden="true" />}
+              {currentPage === "staff" ? "Map" : "Staff"}
+            </button>
+          )}
+          {isAdmin && currentPage === "map" && (
+            <>
+              <button type="button" className="ghost-button" onClick={() => importInputRef.current?.click()}>
+                <Upload size={17} aria-hidden="true" />
+                Import
+              </button>
+              <button type="button" className="ghost-button" onClick={exportJson}>
+                <Download size={17} aria-hidden="true" />
+                JSON
+              </button>
+              <button type="button" className="ghost-button" onClick={exportCsv}>
+                <FileDown size={17} aria-hidden="true" />
+                CSV
+              </button>
+              <button type="button" className="icon-button" onClick={resetMap} title="Reset map" aria-label="Reset map">
+                <RefreshCcw size={18} aria-hidden="true" />
+              </button>
+              <input ref={importInputRef} className="hidden-input" type="file" accept="application/json" onChange={importJson} />
+            </>
+          )}
           <button type="button" className="icon-button" onClick={handleLogout} title="Sign out" aria-label="Sign out">
             <LogOut size={18} aria-hidden="true" />
           </button>
-          <input ref={importInputRef} className="hidden-input" type="file" accept="application/json" onChange={importJson} />
         </div>
       </header>
 
       {syncError && <p className="global-notice">{syncError}</p>}
 
+      {currentPage === "staff" ? (
+        <section className="staff-page">
+          <section className="staff-main panel-block">
+            <div className="panel-heading">
+              <Users size={18} aria-hidden="true" />
+              <h2>Staff</h2>
+            </div>
+
+            {teamError && <p className="notice error">{teamError}</p>}
+
+            <div className="staff-list">
+              {users.map((teamUser) => {
+                const edit = userEdits[teamUser.id] ?? {
+                  username: teamUser.username,
+                  password: "",
+                  role: teamUser.role,
+                };
+
+                return (
+                  <article className="staff-card" key={teamUser.id}>
+                    <div className="staff-card-heading">
+                      <strong>{teamUser.name}</strong>
+                      <span>{teamUser.role}</span>
+                    </div>
+
+                    <div className="field-row">
+                      <label className="field">
+                        <span>Username</span>
+                        <input
+                          value={edit.username}
+                          onChange={(event) =>
+                            setUserEdits({
+                              ...userEdits,
+                              [teamUser.id]: { ...edit, username: event.target.value },
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Role</span>
+                        <select
+                          value={edit.role}
+                          onChange={(event) =>
+                            setUserEdits({
+                              ...userEdits,
+                              [teamUser.id]: {
+                                ...edit,
+                                role: event.target.value === "admin" ? "admin" : "assistant",
+                              },
+                            })
+                          }
+                        >
+                          <option value="assistant">Assistant</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <label className="field">
+                      <span>New password</span>
+                      <input
+                        value={edit.password}
+                        type="password"
+                        onChange={(event) =>
+                          setUserEdits({
+                            ...userEdits,
+                            [teamUser.id]: { ...edit, password: event.target.value },
+                          })
+                        }
+                      />
+                    </label>
+
+                    <button type="button" className="primary-button" onClick={() => saveTeamMember(teamUser.id)}>
+                      <Check size={17} aria-hidden="true" />
+                      Save
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          <aside className="staff-side panel-block">
+            <div className="panel-heading">
+              <UserPlus size={18} aria-hidden="true" />
+              <h2>Add Staff</h2>
+            </div>
+
+            <form className="team-form" onSubmit={createTeamMember}>
+              <label className="field">
+                <span>Name</span>
+                <input value={newUser.name} onChange={(event) => setNewUser({ ...newUser, name: event.target.value })} />
+              </label>
+              <div className="field-row">
+                <label className="field">
+                  <span>Username</span>
+                  <input
+                    value={newUser.username}
+                    onChange={(event) => setNewUser({ ...newUser, username: event.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>Role</span>
+                  <select
+                    value={newUser.role}
+                    onChange={(event) =>
+                      setNewUser({ ...newUser, role: event.target.value === "admin" ? "admin" : "assistant" })
+                    }
+                  >
+                    <option value="assistant">Assistant</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </label>
+              </div>
+              <label className="field">
+                <span>Password</span>
+                <input
+                  value={newUser.password}
+                  type="password"
+                  onChange={(event) => setNewUser({ ...newUser, password: event.target.value })}
+                />
+              </label>
+              <button type="submit" className="secondary-button">
+                <UserPlus size={17} aria-hidden="true" />
+                Add user
+              </button>
+            </form>
+          </aside>
+        </section>
+      ) : (
       <section className="workspace">
         <aside className="control-panel">
           <section className="panel-block">
@@ -974,7 +1207,7 @@ function App() {
               </label>
             </div>
 
-            {!isAdmin && <p className="notice">View/search/select only. Admin login is required to change the map.</p>}
+            {!isAdmin && <p className="notice">Assistants can update stock cells. Size and warehouse name are admin-only.</p>}
 
             <div className="stat-grid">
               <div>
@@ -1001,7 +1234,7 @@ function App() {
 
             <label className="field">
               <span>Stock</span>
-              <select value={editingStockId ?? "new"} onChange={(event) => loadStock(event.target.value)} disabled={!isAdmin}>
+              <select value={editingStockId ?? "new"} onChange={(event) => loadStock(event.target.value)}>
                 <option value="new">New stock</option>
                 {layout.stocks.map((stock) => (
                   <option key={stock.id} value={stock.id}>
@@ -1016,7 +1249,6 @@ function App() {
               <input
                 value={draft.name}
                 onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-                disabled={!isAdmin}
               />
             </label>
 
@@ -1026,7 +1258,6 @@ function App() {
                 <input
                   value={draft.sku}
                   onChange={(event) => setDraft({ ...draft, sku: event.target.value })}
-                  disabled={!isAdmin}
                 />
               </label>
               <label className="field">
@@ -1034,28 +1265,9 @@ function App() {
                 <input
                   value={draft.quantity}
                   onChange={(event) => setDraft({ ...draft, quantity: event.target.value })}
-                  disabled={!isAdmin}
                 />
               </label>
             </div>
-
-            <label className="field">
-              <span>Zone</span>
-              <input
-                value={draft.zone}
-                onChange={(event) => setDraft({ ...draft, zone: event.target.value })}
-                disabled={!isAdmin}
-              />
-            </label>
-
-            <label className="field">
-              <span>Notes</span>
-              <textarea
-                value={draft.notes}
-                onChange={(event) => setDraft({ ...draft, notes: event.target.value })}
-                disabled={!isAdmin}
-              />
-            </label>
 
             <div className="field">
               <span>Colour</span>
@@ -1069,7 +1281,6 @@ function App() {
                     onClick={() => setDraft({ ...draft, color })}
                     title={color}
                     aria-label={`Select ${color}`}
-                    disabled={!isAdmin}
                   >
                     {draft.color === color && <Check size={14} aria-hidden="true" />}
                   </button>
@@ -1080,84 +1291,22 @@ function App() {
                     type="color"
                     value={draft.color}
                     onChange={(event) => setDraft({ ...draft, color: event.target.value })}
-                    disabled={!isAdmin}
                   />
                 </label>
               </div>
             </div>
 
             <div className="button-row">
-              <button type="button" className="primary-button" onClick={applyStockToSelection} disabled={!isAdmin}>
+              <button type="button" className="primary-button" onClick={applyStockToSelection}>
                 <Check size={17} aria-hidden="true" />
                 Apply
               </button>
-              <button type="button" className="secondary-button" onClick={clearSelectedCells} disabled={!isAdmin}>
+              <button type="button" className="secondary-button" onClick={clearSelectedCells}>
                 <Eraser size={17} aria-hidden="true" />
                 Clear cells
               </button>
             </div>
           </section>
-
-          {isAdmin && (
-            <section className="panel-block">
-              <div className="panel-heading">
-                <Users size={18} aria-hidden="true" />
-                <h2>Team</h2>
-              </div>
-
-              <div className="team-list">
-                {users.map((teamUser) => (
-                  <div className="team-user" key={teamUser.id}>
-                    <strong>{teamUser.name}</strong>
-                    <span>
-                      {teamUser.username} | {teamUser.role}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              <form className="team-form" onSubmit={createTeamMember}>
-                <label className="field">
-                  <span>Name</span>
-                  <input value={newUser.name} onChange={(event) => setNewUser({ ...newUser, name: event.target.value })} />
-                </label>
-                <div className="field-row">
-                  <label className="field">
-                    <span>Username</span>
-                    <input
-                      value={newUser.username}
-                      onChange={(event) => setNewUser({ ...newUser, username: event.target.value })}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>Role</span>
-                    <select
-                      value={newUser.role}
-                      onChange={(event) =>
-                        setNewUser({ ...newUser, role: event.target.value === "admin" ? "admin" : "assistant" })
-                      }
-                    >
-                      <option value="assistant">Assistant</option>
-                      <option value="admin">Admin</option>
-                    </select>
-                  </label>
-                </div>
-                <label className="field">
-                  <span>Password</span>
-                  <input
-                    value={newUser.password}
-                    type="password"
-                    onChange={(event) => setNewUser({ ...newUser, password: event.target.value })}
-                  />
-                </label>
-                {teamError && <p className="notice error">{teamError}</p>}
-                <button type="submit" className="secondary-button">
-                  <UserPlus size={17} aria-hidden="true" />
-                  Add user
-                </button>
-              </form>
-            </section>
-          )}
         </aside>
 
         <section className="map-area" aria-label="Warehouse grid">
@@ -1166,14 +1315,37 @@ function App() {
               <h2>{layout.warehouseName}</h2>
               <p>{savedAt ? `Synced ${savedAt}` : "Shared database"}</p>
             </div>
-            <button type="button" className="secondary-button" onClick={clearSelection}>
-              <Eraser size={17} aria-hidden="true" />
-              Clear selection
-            </button>
+            <div className="map-tools">
+              <div className="mode-toggle" aria-label="Grid mode">
+                <button
+                  type="button"
+                  className={gridMode === "pan" ? "active" : ""}
+                  onClick={() => setGridMode("pan")}
+                >
+                  <Move size={16} aria-hidden="true" />
+                  Pan
+                </button>
+                <button
+                  type="button"
+                  className={gridMode === "select" ? "active" : ""}
+                  onClick={() => setGridMode("select")}
+                >
+                  <Grid3X3 size={16} aria-hidden="true" />
+                  Select
+                </button>
+              </div>
+              <button type="button" className="secondary-button" onClick={clearSelection}>
+                <Eraser size={17} aria-hidden="true" />
+                Clear selection
+              </button>
+            </div>
           </div>
 
           <div className="grid-scroll">
-            <div className="warehouse-grid" style={{ gridTemplateColumns: `repeat(${layout.cols}, minmax(34px, 1fr))` }}>
+            <div
+              className={`warehouse-grid ${gridMode === "select" ? "selecting" : "panning"}`}
+              style={{ gridTemplateColumns: `repeat(${layout.cols}, minmax(34px, 1fr))` }}
+            >
               {cells.map((cell) => {
                 const selected = selectedSet.has(cell.key);
                 const searchActive = searchTerm.trim().length > 0;
@@ -1247,14 +1419,12 @@ function App() {
                       </button>
                       <div className="legend-meta">
                         {stock.quantity && <span>Qty {stock.quantity}</span>}
-                        {stock.zone && <span>{stock.zone}</span>}
                       </div>
                       <button
                         type="button"
                         className="icon-button danger"
                         onClick={() => deleteStock(stock.id)}
-                        disabled={!isAdmin}
-                        title={isAdmin ? "Delete stock" : "Admins only"}
+                        title="Delete stock"
                         aria-label={`Delete ${stock.name}`}
                       >
                         <Trash2 size={16} aria-hidden="true" />
@@ -1266,31 +1436,34 @@ function App() {
             </div>
           </section>
 
-          <section className="history-panel">
-            <div className="panel-heading">
-              <Clock size={18} aria-hidden="true" />
-              <h2>Activity</h2>
-            </div>
-            <div className="history-list">
-              {history.length === 0 ? (
-                <div className="empty-state compact">
-                  <Database size={24} aria-hidden="true" />
-                  <p>No activity yet</p>
-                </div>
-              ) : (
-                history.map((entry) => (
-                  <article className="history-item" key={entry.id}>
-                    <strong>{entry.summary}</strong>
-                    <span>
-                      {entry.userName ?? "System"} | {formatTime(entry.createdAt)}
-                    </span>
-                  </article>
-                ))
-              )}
-            </div>
-          </section>
+          {isAdmin && (
+            <section className="history-panel">
+              <div className="panel-heading">
+                <Clock size={18} aria-hidden="true" />
+                <h2>Activity</h2>
+              </div>
+              <div className="history-list">
+                {history.length === 0 ? (
+                  <div className="empty-state compact">
+                    <Database size={24} aria-hidden="true" />
+                    <p>No activity yet</p>
+                  </div>
+                ) : (
+                  history.map((entry) => (
+                    <article className="history-item" key={entry.id}>
+                      <strong>{entry.summary}</strong>
+                      <span>
+                        {entry.userName ?? "System"} | {formatTime(entry.createdAt)}
+                      </span>
+                    </article>
+                  ))
+                )}
+              </div>
+            </section>
+          )}
         </aside>
       </section>
+      )}
     </main>
   );
 }

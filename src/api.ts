@@ -76,3 +76,17 @@ export function createUser(user: {
     body: user,
   });
 }
+
+export function updateUser(
+  id: string,
+  user: {
+    username: string;
+    password: string;
+    role: "admin" | "assistant";
+  },
+) {
+  return request<{ user: WarehouseUser; users: WarehouseUser[] }>(`/api/users/${id}`, {
+    method: "PATCH",
+    body: user,
+  });
+}

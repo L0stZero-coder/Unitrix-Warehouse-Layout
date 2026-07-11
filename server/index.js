@@ -16,10 +16,11 @@ const port = Number(process.env.PORT ?? (serveClient ? 5176 : 5177));
 const SESSION_COOKIE = "unitrix_session";
 const SESSION_DAYS = 7;
 const DEFAULT_LAYOUT_ID = "default";
-const MIN_ROWS = 4;
-const MAX_ROWS = 40;
-const MIN_COLS = 4;
-const MAX_COLS = 60;
+const MIN_ROWS = 1;
+const MAX_ROWS = 100;
+const MIN_COLS = 1;
+const MAX_COLS = 100;
+const CELL_ACTIVITY_ACTIONS = new Set(["assign_stock", "update_stock", "clear_cells", "delete_stock"]);
 
 const defaultLayout = {
   version: 1,
@@ -141,8 +142,15 @@ app.put("/api/layout", requireAuth, (req, res) => {
     return;
   }
 
-  if (req.user.role !== "admin") {
-    res.status(403).json({ error: "Only admins can change the warehouse map." });
+  const currentLayout = getStoredLayout();
+
+  if (
+    req.user.role !== "admin" &&
+    (nextLayout.rows !== currentLayout.rows ||
+      nextLayout.cols !== currentLayout.cols ||
+      nextLayout.warehouseName !== currentLayout.warehouseName)
+  ) {
+    res.status(403).json({ error: "Only admins can change the warehouse name or grid size." });
     return;
   }
 
@@ -153,18 +161,22 @@ app.put("/api/layout", requireAuth, (req, res) => {
     req.user.id,
     DEFAULT_LAYOUT_ID,
   ]);
-  addAuditLog({
-    action: sanitizeAction(req.body?.action),
-    entity: "layout",
-    summary: sanitizeSummary(req.body?.summary),
-    userId: req.user.id,
-  });
+  const action = sanitizeAction(req.body?.action);
+
+  if (CELL_ACTIVITY_ACTIONS.has(action)) {
+    addAuditLog({
+      action,
+      entity: "layout",
+      summary: sanitizeSummary(req.body?.summary),
+      userId: req.user.id,
+    });
+  }
   saveDatabase();
 
   res.json({ layout: nextLayout, history: getAuditHistory() });
 });
 
-app.get("/api/history", requireAuth, (_req, res) => {
+app.get("/api/history", requireAdmin, (_req, res) => {
   res.json({ history: getAuditHistory() });
 });
 
@@ -214,6 +226,66 @@ app.post("/api/users", requireAdmin, (req, res) => {
   res.status(201).json({
     user: { id, name, username, role, created_at: createdAt },
     users: all("SELECT id, name, username, role, created_at FROM users ORDER BY created_at ASC"),
+  });
+});
+
+app.patch("/api/users/:id", requireAdmin, (req, res) => {
+  const id = sanitizeText(req.params.id, 80);
+  const existing = get("SELECT id, name, username, role FROM users WHERE id = ?", [id]);
+
+  if (!existing) {
+    res.status(404).json({ error: "User not found." });
+    return;
+  }
+
+  const username = normalizeUsername(req.body?.username);
+  const role = req.body?.role === "admin" ? "admin" : "assistant";
+  const password = String(req.body?.password ?? "");
+
+  if (!username || username.length < 3) {
+    res.status(400).json({ error: "Username must be at least 3 characters." });
+    return;
+  }
+
+  if (password && password.length < 8) {
+    res.status(400).json({ error: "Password must be at least 8 characters." });
+    return;
+  }
+
+  if (existing.role === "admin" && role !== "admin" && getAdminCount() <= 1) {
+    res.status(400).json({ error: "At least one admin account is required." });
+    return;
+  }
+
+  try {
+    if (password) {
+      run("UPDATE users SET username = ?, password_hash = ?, role = ? WHERE id = ?", [
+        username,
+        bcrypt.hashSync(password, 10),
+        role,
+        id,
+      ]);
+    } else {
+      run("UPDATE users SET username = ?, role = ? WHERE id = ?", [username, role, id]);
+    }
+  } catch {
+    res.status(409).json({ error: "That username is already in use." });
+    return;
+  }
+
+  addAuditLog({
+    action: "update_user",
+    entity: "user",
+    summary: `Updated account for ${username}`,
+    userId: req.user.id,
+  });
+  saveDatabase();
+
+  const user = get("SELECT id, name, username, role, created_at FROM users WHERE id = ?", [id]);
+
+  res.json({
+    user,
+    users: getUserList(),
   });
 });
 
@@ -410,9 +482,18 @@ function getAuditHistory() {
             users.username AS username
      FROM audit_log
      LEFT JOIN users ON users.id = audit_log.user_id
+     WHERE audit_log.action IN ('assign_stock', 'update_stock', 'clear_cells', 'delete_stock')
      ORDER BY audit_log.created_at DESC
      LIMIT 50`,
   );
+}
+
+function getUserList() {
+  return all("SELECT id, name, username, role, created_at FROM users ORDER BY created_at ASC");
+}
+
+function getAdminCount() {
+  return Number(get("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'")?.count ?? 0);
 }
 
 function saveDatabase() {
