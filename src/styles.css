@@ -622,7 +622,7 @@ select:disabled {
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   margin-top: 14px;
 }
@@ -804,6 +804,35 @@ select:disabled {
   position: absolute;
   inset: 0;
   border: 2px solid rgba(18, 24, 38, 0.42);
+  pointer-events: none;
+}
+
+.cell.aisle {
+  padding: 0;
+  color: transparent;
+  background: #ffffff;
+  border-color: #d8dfda;
+}
+
+.cell.aisle::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: 50%;
+  width: 6px;
+  background: #ffc400;
+  transform: translateX(-50%);
+}
+
+.cell.aisle::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 3px);
+  left: calc(50% - 5px);
+  width: 10px;
+  height: 6px;
+  background: #050505;
   pointer-events: none;
 }
 

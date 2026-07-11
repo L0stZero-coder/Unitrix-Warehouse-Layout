@@ -29,6 +29,7 @@ export type WarehouseLayout = {
   cols: number;
   cells: Record<string, string>;
   lockedCells: Record<string, true>;
+  aisleCells: Record<string, true>;
   stocks: StockItem[];
 };
 

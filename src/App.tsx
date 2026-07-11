@@ -87,6 +87,7 @@ function createInitialLayout(): WarehouseLayout {
     cols: 22,
     cells: {},
     lockedCells: {},
+    aisleCells: {},
     stocks: [],
   };
 }
@@ -185,6 +186,7 @@ function normalizeLayout(value: unknown): WarehouseLayout | null {
     cols: clamp(Math.round(layout.cols), MIN_COLS, MAX_COLS),
     cells: layout.cells,
     lockedCells: layout.lockedCells && typeof layout.lockedCells === "object" ? layout.lockedCells : {},
+    aisleCells: layout.aisleCells && typeof layout.aisleCells === "object" ? layout.aisleCells : {},
     stocks: layout.stocks,
   };
 }
@@ -303,13 +305,16 @@ function App() {
   }, [layout.stocks]);
 
   const lockedSet = useMemo(() => new Set(Object.keys(layout.lockedCells)), [layout.lockedCells]);
+  const aisleSet = useMemo(() => new Set(Object.keys(layout.aisleCells)), [layout.aisleCells]);
   const selectedSet = useMemo(() => new Set(selectedCells), [selectedCells]);
   const selectedUnlockedCells = useMemo(
-    () => selectedCells.filter((key) => isAdmin || !lockedSet.has(key)),
-    [isAdmin, lockedSet, selectedCells],
+    () => selectedCells.filter((key) => !aisleSet.has(key) && (isAdmin || !lockedSet.has(key))),
+    [aisleSet, isAdmin, lockedSet, selectedCells],
   );
-  const selectedLockedCount = selectedCells.length - selectedUnlockedCells.length;
+  const selectedLockedCount = selectedCells.filter((key) => !isAdmin && !aisleSet.has(key) && lockedSet.has(key)).length;
+  const selectedAisleCount = selectedCells.filter((key) => aisleSet.has(key)).length;
   const totalLockedCells = Object.keys(layout.lockedCells).length;
+  const totalAisleCells = Object.keys(layout.aisleCells).length;
 
   const selectedStockIds = useMemo(() => {
     const ids = new Set<string>();
@@ -330,12 +335,20 @@ function App() {
     for (let row = 1; row <= layout.rows; row += 1) {
       for (let col = 1; col <= layout.cols; col += 1) {
         const key = cellKey(row, col);
-        next.push({ key, row, col, locked: Boolean(layout.lockedCells[key]), stock: stockById.get(layout.cells[key]) });
+        const aisle = Boolean(layout.aisleCells[key]);
+        next.push({
+          key,
+          row,
+          col,
+          aisle,
+          locked: Boolean(layout.lockedCells[key]),
+          stock: aisle ? undefined : stockById.get(layout.cells[key]),
+        });
       }
     }
 
     return next;
-  }, [layout.rows, layout.cols, layout.cells, layout.lockedCells, stockById]);
+  }, [layout.rows, layout.cols, layout.cells, layout.lockedCells, layout.aisleCells, stockById]);
 
   const stockLocations = useMemo(() => {
     const locations = new Map<string, string[]>();
@@ -685,6 +698,7 @@ function App() {
       (current) => {
         const cells: Record<string, string> = {};
         const lockedCells: Record<string, true> = {};
+        const aisleCells: Record<string, true> = {};
 
         Object.entries(current.cells).forEach(([key, stockId]) => {
           const { row, col } = parseCellKey(key);
@@ -700,7 +714,16 @@ function App() {
           }
         });
 
-        return { ...current, rows, cols, cells, lockedCells };
+        Object.entries(current.aisleCells).forEach(([key, aisle]) => {
+          const { row, col } = parseCellKey(key);
+          if (aisle && row <= rows && col <= cols) {
+            aisleCells[key] = true;
+            delete cells[key];
+            delete lockedCells[key];
+          }
+        });
+
+        return { ...current, rows, cols, cells, lockedCells, aisleCells };
       },
       {
         action: "resize_map",
@@ -916,7 +939,7 @@ function App() {
   function moveStockToSelection() {
     if (!movingStockId || selectedUnlockedCells.length === 0) {
       setSyncStatus("error");
-      setSyncError("Select the destination cells before moving stock.");
+      setSyncError(selectedAisleCount > 0 ? "Aisle cells cannot be used as stock destinations." : "Select the destination cells before moving stock.");
       return;
     }
 
@@ -993,6 +1016,9 @@ function App() {
       if (selectedLockedCount > 0) {
         setSyncStatus("error");
         setSyncError("Selected cells are locked. Ask an admin to unlock them first.");
+      } else if (selectedAisleCount > 0) {
+        setSyncStatus("error");
+        setSyncError("Selected cells are aisles. Clear the aisle marking before assigning stock.");
       }
       return;
     }
@@ -1042,6 +1068,9 @@ function App() {
       if (selectedLockedCount > 0) {
         setSyncStatus("error");
         setSyncError("Selected cells are locked. Ask an admin to unlock them first.");
+      } else if (selectedAisleCount > 0) {
+        setSyncStatus("error");
+        setSyncError("Selected cells are aisles. Use Clear aisle to remove aisle markings.");
       }
       return;
     }
@@ -1097,6 +1126,52 @@ function App() {
       {
         action: "unlock_cells",
         summary: `${user?.name ?? "Admin"} unlocked ${formatCellSelection(selectedCells)}`,
+      },
+    );
+  }
+
+  function markSelectedAsAisles() {
+    if (!isAdmin || selectedCells.length === 0) {
+      return;
+    }
+
+    updateSharedLayout(
+      (current) => {
+        const cells = { ...current.cells };
+        const lockedCells = { ...current.lockedCells };
+        const aisleCells = { ...current.aisleCells };
+
+        selectedCells.forEach((key) => {
+          aisleCells[key] = true;
+          delete cells[key];
+          delete lockedCells[key];
+        });
+
+        return { ...current, cells, lockedCells, aisleCells };
+      },
+      {
+        action: "mark_aisles",
+        summary: `${user?.name ?? "Admin"} marked ${formatCellSelection(selectedCells)} as aisles`,
+      },
+    );
+  }
+
+  function clearSelectedAisles() {
+    if (!isAdmin || selectedCells.length === 0) {
+      return;
+    }
+
+    updateSharedLayout(
+      (current) => {
+        const aisleCells = { ...current.aisleCells };
+        selectedCells.forEach((key) => {
+          delete aisleCells[key];
+        });
+        return { ...current, aisleCells };
+      },
+      {
+        action: "clear_aisles",
+        summary: `${user?.name ?? "Admin"} cleared aisles from ${formatCellSelection(selectedCells)}`,
       },
     );
   }
@@ -1233,7 +1308,11 @@ function App() {
     context.fillText(layout.warehouseName || "Warehouse Layout", padding, 34);
     context.fillStyle = "#63706a";
     context.font = "700 12px Inter, Arial, sans-serif";
-    context.fillText(`${layout.rows} rows x ${layout.cols} columns | ${filledCells} filled | ${totalLockedCells} locked`, padding, 56);
+    context.fillText(
+      `${layout.rows} rows x ${layout.cols} columns | ${filledCells} filled | ${totalLockedCells} locked | ${totalAisleCells} aisle`,
+      padding,
+      56,
+    );
 
     const left = padding + rowHeaderWidth;
     const top = headerHeight + columnHeaderHeight;
@@ -1257,19 +1336,30 @@ function App() {
       const y = top + (cell.row - 1) * cellSize;
       const fill = cell.stock?.color ?? "#ffffff";
 
-      context.fillStyle = fill;
+      context.fillStyle = cell.aisle ? "#ffffff" : fill;
       context.fillRect(x, y, cellSize, cellSize);
       context.strokeStyle = "#d8dfda";
       context.lineWidth = 1;
       context.strokeRect(x, y, cellSize, cellSize);
 
-      if (cell.locked) {
+      if (cell.aisle) {
+        const stripeWidth = Math.max(5, Math.floor(cellSize * 0.18));
+        const blockWidth = Math.max(8, Math.floor(cellSize * 0.28));
+        const blockHeight = Math.max(5, Math.floor(cellSize * 0.16));
+
+        context.fillStyle = "#ffc400";
+        context.fillRect(x + cellSize / 2 - stripeWidth / 2, y, stripeWidth, cellSize);
+        context.fillStyle = "#050505";
+        context.fillRect(x + cellSize / 2 - blockWidth / 2, y + cellSize / 2 - blockHeight / 2, blockWidth, blockHeight);
+      }
+
+      if (cell.locked && !cell.aisle) {
         context.strokeStyle = "rgba(18, 24, 38, 0.58)";
         context.lineWidth = 2;
         context.strokeRect(x + 2, y + 2, cellSize - 4, cellSize - 4);
       }
 
-      if (cell.stock && cellSize >= 28) {
+      if (cell.stock && !cell.aisle && cellSize >= 28) {
         context.fillStyle = readableTextColor(cell.stock.color);
         context.font = `800 ${cellSize >= 36 ? 10 : 8}px Inter, Arial, sans-serif`;
         context.fillText((cell.stock.sku || cell.stock.name).slice(0, cellSize >= 36 ? 8 : 5), x + cellSize / 2, y + cellSize / 2);
@@ -1722,6 +1812,10 @@ function App() {
                 <span>{totalLockedCells}</span>
                 <p>Locked</p>
               </div>
+              <div>
+                <span>{totalAisleCells}</span>
+                <p>Aisles</p>
+              </div>
             </div>
           </section>
 
@@ -1839,6 +1933,12 @@ function App() {
               <p className="notice error">{selectedLockedCount} selected cell{selectedLockedCount === 1 ? " is" : "s are"} locked.</p>
             )}
 
+            {selectedAisleCount > 0 && (
+              <p className={`notice ${!isAdmin ? "error" : ""}`}>
+                {selectedAisleCount} selected cell{selectedAisleCount === 1 ? " is" : "s are"} marked as aisle.
+              </p>
+            )}
+
             <label className="field">
               <span>Stock</span>
               <select value={editingStockId ?? "new"} onChange={(event) => loadStock(event.target.value)}>
@@ -1926,6 +2026,19 @@ function App() {
                 </button>
               </div>
             )}
+
+            {isAdmin && (
+              <div className="button-row">
+                <button type="button" className="secondary-button" onClick={markSelectedAsAisles}>
+                  <MapPinned size={17} aria-hidden="true" />
+                  Make aisle
+                </button>
+                <button type="button" className="secondary-button" onClick={clearSelectedAisles}>
+                  <Eraser size={17} aria-hidden="true" />
+                  Clear aisle
+                </button>
+              </div>
+            )}
           </section>
         </aside>
 
@@ -1972,7 +2085,7 @@ function App() {
                 const matchesSearch = cellSearchMatches.has(cell.key);
                 const dimmed = searchActive && !matchesSearch;
                 const textColor = cell.stock ? readableTextColor(cell.stock.color) : undefined;
-                const title = `${cellLabel(cell.row, cell.col)}${cell.locked ? " | Locked" : ""}${
+                const title = `${cellLabel(cell.row, cell.col)}${cell.aisle ? " | Aisle" : ""}${cell.locked ? " | Locked" : ""}${
                   cell.stock ? ` | ${cell.stock.name} ${cell.stock.sku}` : ""
                 }`.trim();
 
@@ -1981,12 +2094,14 @@ function App() {
                     key={cell.key}
                     type="button"
                     data-cell-key={cell.key}
-                    className={`cell ${selected ? "selected" : ""} ${cell.locked ? "locked" : ""} ${cell.stock ? "filled" : ""} ${
+                    className={`cell ${selected ? "selected" : ""} ${cell.aisle ? "aisle" : ""} ${cell.locked ? "locked" : ""} ${
+                      cell.stock ? "filled" : ""
+                    } ${
                       matchesSearch ? "search-match" : ""
                     } ${dimmed ? "dimmed" : ""}`}
                     style={{
-                      backgroundColor: cell.stock?.color,
-                      color: textColor,
+                      backgroundColor: cell.aisle ? undefined : cell.stock?.color,
+                      color: cell.aisle ? undefined : textColor,
                     }}
                     onPointerDown={(event) => handleCellPointerDown(event, cell.key)}
                     onPointerMove={handleCellPointerMove}
@@ -1994,9 +2109,9 @@ function App() {
                     title={title}
                     aria-label={title}
                   >
-                    <span>{cellLabel(cell.row, cell.col)}</span>
-                    {cell.locked && <Lock className="cell-lock" size={10} aria-hidden="true" />}
-                    {cell.stock && <strong>{cell.stock.sku || cell.stock.name.slice(0, 8)}</strong>}
+                    {!cell.aisle && <span>{cellLabel(cell.row, cell.col)}</span>}
+                    {cell.locked && !cell.aisle && <Lock className="cell-lock" size={10} aria-hidden="true" />}
+                    {cell.stock && !cell.aisle && <strong>{cell.stock.sku || cell.stock.name.slice(0, 8)}</strong>}
                   </button>
                 );
               })}

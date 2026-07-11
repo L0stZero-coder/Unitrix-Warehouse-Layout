@@ -29,6 +29,7 @@ const defaultLayout = {
   cols: 22,
   cells: {},
   lockedCells: {},
+  aisleCells: {},
   stocks: [],
 };
 
@@ -151,11 +152,12 @@ app.put("/api/layout", requireAuth, (req, res) => {
       nextLayout.cols !== currentLayout.cols ||
       nextLayout.warehouseName !== currentLayout.warehouseName ||
       !lockedCellsMatch(nextLayout.lockedCells, currentLayout.lockedCells) ||
+      !cellKeySetMatch(nextLayout.aisleCells, currentLayout.aisleCells) ||
       !lockedCellContentsMatch(nextLayout.cells, currentLayout.cells, currentLayout.lockedCells) ||
       !lockedStockDetailsMatch(nextLayout.stocks, currentLayout.stocks, currentLayout.cells, currentLayout.lockedCells) ||
       !stockRecordsPreserved(nextLayout.stocks, currentLayout.stocks))
   ) {
-    res.status(403).json({ error: "Only admins can change the warehouse name, grid size, locked cells, or remove legend stock." });
+    res.status(403).json({ error: "Only admins can change the warehouse name, grid size, locked cells, aisle cells, or remove legend stock." });
     return;
   }
 
@@ -418,8 +420,10 @@ function normalizeLayout(value) {
   const stockIds = new Set(stocks.map((stock) => stock.id));
   const cells = {};
   const lockedCells = {};
+  const aisleCells = {};
   const sourceCells = value.cells && typeof value.cells === "object" ? value.cells : {};
   const sourceLockedCells = value.lockedCells && typeof value.lockedCells === "object" ? value.lockedCells : {};
+  const sourceAisleCells = value.aisleCells && typeof value.aisleCells === "object" ? value.aisleCells : {};
 
   Object.entries(sourceCells)
     .slice(0, rows * cols)
@@ -455,6 +459,25 @@ function normalizeLayout(value) {
       }
     });
 
+  Object.entries(sourceAisleCells)
+    .slice(0, rows * cols)
+    .forEach(([key, aisle]) => {
+      const match = /^(\d+):(\d+)$/.exec(key);
+
+      if (!match || aisle !== true) {
+        return;
+      }
+
+      const row = Number(match[1]);
+      const col = Number(match[2]);
+
+      if (row >= 1 && row <= rows && col >= 1 && col <= cols) {
+        aisleCells[key] = true;
+        delete cells[key];
+        delete lockedCells[key];
+      }
+    });
+
   return {
     version: 1,
     warehouseName: sanitizeText(value.warehouseName, 80) || "Unitrix Warehouse",
@@ -462,13 +485,18 @@ function normalizeLayout(value) {
     cols: Math.round(cols),
     cells,
     lockedCells,
+    aisleCells,
     stocks,
   };
 }
 
 function lockedCellsMatch(nextLockedCells, currentLockedCells) {
-  const nextKeys = Object.keys(nextLockedCells ?? {}).sort();
-  const currentKeys = Object.keys(currentLockedCells ?? {}).sort();
+  return cellKeySetMatch(nextLockedCells, currentLockedCells);
+}
+
+function cellKeySetMatch(nextCells, currentCells) {
+  const nextKeys = Object.keys(nextCells ?? {}).sort();
+  const currentKeys = Object.keys(currentCells ?? {}).sort();
 
   return nextKeys.length === currentKeys.length && nextKeys.every((key, index) => key === currentKeys[index]);
 }
