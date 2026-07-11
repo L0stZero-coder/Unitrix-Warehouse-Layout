@@ -338,6 +338,20 @@ function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : "Something went wrong.";
 }
 
+function parseGridSizeInput(value: string, min: number, max: number) {
+  if (!value.trim()) {
+    return null;
+  }
+
+  const parsed = Number(value);
+
+  if (!Number.isFinite(parsed)) {
+    return null;
+  }
+
+  return clamp(Math.round(parsed), min, max);
+}
+
 function formatTime(value: string) {
   return new Date(value).toLocaleString([], {
     day: "2-digit",
@@ -353,6 +367,10 @@ function App() {
   const [loginForm, setLoginForm] = useState({ username: "admin", password: "" });
   const [loginError, setLoginError] = useState("");
   const [layout, setLayout] = useState<WarehouseLayout>(createInitialLayout);
+  const [gridSizeDraft, setGridSizeDraft] = useState(() => ({
+    rows: String(layout.rows),
+    cols: String(layout.cols),
+  }));
   const [history, setHistory] = useState<AuditEntry[]>([]);
   const [users, setUsers] = useState<WarehouseUser[]>([]);
   const [newUser, setNewUser] = useState<{
@@ -538,6 +556,8 @@ function App() {
 
   const filledCells = Object.keys(layout.cells).length;
   const totalCells = layout.rows * layout.cols;
+  const canApplyGridSize =
+    isAdmin && (gridSizeDraft.rows !== String(layout.rows) || gridSizeDraft.cols !== String(layout.cols));
 
   useEffect(() => {
     async function restoreSession() {
@@ -558,6 +578,10 @@ function App() {
   useEffect(() => {
     syncStatusRef.current = syncStatus;
   }, [syncStatus]);
+
+  useEffect(() => {
+    setGridSizeDraft({ rows: String(layout.rows), cols: String(layout.cols) });
+  }, [layout.rows, layout.cols]);
 
   useEffect(() => {
     function handlePopState() {
@@ -866,6 +890,30 @@ function App() {
         return row <= rows && col <= cols;
       }),
     );
+  }
+
+  function applyGridSize() {
+    if (!isAdmin) {
+      return;
+    }
+
+    const rows = parseGridSizeInput(gridSizeDraft.rows, MIN_ROWS, MAX_ROWS);
+    const cols = parseGridSizeInput(gridSizeDraft.cols, MIN_COLS, MAX_COLS);
+
+    if (rows === null || cols === null) {
+      setSyncStatus("error");
+      setSyncError("Enter rows and columns between 1 and 100 before applying.");
+      return;
+    }
+
+    setGridSizeDraft({ rows: String(rows), cols: String(cols) });
+
+    if (rows === layout.rows && cols === layout.cols) {
+      setSyncError("");
+      return;
+    }
+
+    resizeWarehouse(rows, cols);
   }
 
   function handleCellPointerDown(event: PointerEvent<HTMLButtonElement>, key: string) {
@@ -1970,26 +2018,34 @@ function App() {
               <label className="field">
                 <span>Rows</span>
                 <input
-                  value={layout.rows}
+                  value={gridSizeDraft.rows}
                   min={MIN_ROWS}
                   max={MAX_ROWS}
                   type="number"
                   disabled={!isAdmin}
-                  onChange={(event) => resizeWarehouse(Number(event.target.value), layout.cols)}
+                  onChange={(event) => setGridSizeDraft((current) => ({ ...current, rows: event.target.value }))}
                 />
               </label>
               <label className="field">
                 <span>Columns</span>
                 <input
-                  value={layout.cols}
+                  value={gridSizeDraft.cols}
                   min={MIN_COLS}
                   max={MAX_COLS}
                   type="number"
                   disabled={!isAdmin}
-                  onChange={(event) => resizeWarehouse(layout.rows, Number(event.target.value))}
+                  onChange={(event) => setGridSizeDraft((current) => ({ ...current, cols: event.target.value }))}
                 />
               </label>
             </div>
+            {isAdmin && (
+              <div className="button-row grid-size-actions">
+                <button type="button" className="secondary-button" onClick={applyGridSize} disabled={!canApplyGridSize}>
+                  <Check size={17} aria-hidden="true" />
+                  Apply size
+                </button>
+              </div>
+            )}
 
             {!isAdmin && <p className="notice">Assistants can update stock cells. Size and warehouse name are admin-only.</p>}
 
