@@ -28,6 +28,7 @@ const defaultLayout = {
   rows: 14,
   cols: 22,
   cells: {},
+  lockedCells: {},
   stocks: [],
 };
 
@@ -148,9 +149,11 @@ app.put("/api/layout", requireAuth, (req, res) => {
     req.user.role !== "admin" &&
     (nextLayout.rows !== currentLayout.rows ||
       nextLayout.cols !== currentLayout.cols ||
-      nextLayout.warehouseName !== currentLayout.warehouseName)
+      nextLayout.warehouseName !== currentLayout.warehouseName ||
+      !lockedCellsMatch(nextLayout.lockedCells, currentLayout.lockedCells) ||
+      !lockedCellContentsMatch(nextLayout.cells, currentLayout.cells, currentLayout.lockedCells))
   ) {
-    res.status(403).json({ error: "Only admins can change the warehouse name or grid size." });
+    res.status(403).json({ error: "Only admins can change the warehouse name, grid size, or locked cells." });
     return;
   }
 
@@ -412,7 +415,9 @@ function normalizeLayout(value) {
     : [];
   const stockIds = new Set(stocks.map((stock) => stock.id));
   const cells = {};
+  const lockedCells = {};
   const sourceCells = value.cells && typeof value.cells === "object" ? value.cells : {};
+  const sourceLockedCells = value.lockedCells && typeof value.lockedCells === "object" ? value.lockedCells : {};
 
   Object.entries(sourceCells)
     .slice(0, rows * cols)
@@ -431,14 +436,43 @@ function normalizeLayout(value) {
       }
     });
 
+  Object.entries(sourceLockedCells)
+    .slice(0, rows * cols)
+    .forEach(([key, locked]) => {
+      const match = /^(\d+):(\d+)$/.exec(key);
+
+      if (!match || locked !== true) {
+        return;
+      }
+
+      const row = Number(match[1]);
+      const col = Number(match[2]);
+
+      if (row >= 1 && row <= rows && col >= 1 && col <= cols) {
+        lockedCells[key] = true;
+      }
+    });
+
   return {
     version: 1,
     warehouseName: sanitizeText(value.warehouseName, 80) || "Unitrix Warehouse",
     rows: Math.round(rows),
     cols: Math.round(cols),
     cells,
+    lockedCells,
     stocks,
   };
+}
+
+function lockedCellsMatch(nextLockedCells, currentLockedCells) {
+  const nextKeys = Object.keys(nextLockedCells ?? {}).sort();
+  const currentKeys = Object.keys(currentLockedCells ?? {}).sort();
+
+  return nextKeys.length === currentKeys.length && nextKeys.every((key, index) => key === currentKeys[index]);
+}
+
+function lockedCellContentsMatch(nextCells, currentCells, lockedCells) {
+  return Object.keys(lockedCells ?? {}).every((key) => (nextCells?.[key] ?? null) === (currentCells?.[key] ?? null));
 }
 
 function normalizeStock(stock) {

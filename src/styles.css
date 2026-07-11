@@ -465,6 +465,33 @@ select:disabled {
   box-shadow: 0 0 0 3px rgba(0, 143, 148, 0.14);
 }
 
+.password-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+}
+
+.password-field input {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.password-toggle {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  color: var(--ink);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+}
+
+.password-field:focus-within .password-toggle {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px rgba(0, 143, 148, 0.14);
+}
+
 .notice {
   margin: 10px 0 0;
   padding: 9px 10px;
@@ -490,7 +517,7 @@ select:disabled {
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   margin-top: 14px;
 }
@@ -658,6 +685,28 @@ select:disabled {
   border-radius: 4px;
   outline: 0;
   overflow: hidden;
+}
+
+.cell.locked {
+  background-image:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.18) 25%, transparent 25%),
+    linear-gradient(315deg, rgba(255, 255, 255, 0.18) 25%, transparent 25%);
+  background-size: 10px 10px;
+}
+
+.cell.locked::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid rgba(18, 24, 38, 0.42);
+  pointer-events: none;
+}
+
+.cell-lock {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  opacity: 0.9;
 }
 
 .cell span,

@@ -5,6 +5,8 @@ import {
   Database,
   Download,
   Eraser,
+  Eye,
+  EyeOff,
   FileDown,
   Grid3X3,
   Lock,
@@ -17,6 +19,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Unlock,
   Upload,
   UserPlus,
   Users,
@@ -71,6 +74,7 @@ function createInitialLayout(): WarehouseLayout {
     rows: 14,
     cols: 22,
     cells: {},
+    lockedCells: {},
     stocks: [],
   };
 }
@@ -168,6 +172,7 @@ function normalizeLayout(value: unknown): WarehouseLayout | null {
     rows: clamp(Math.round(layout.rows), MIN_ROWS, MAX_ROWS),
     cols: clamp(Math.round(layout.cols), MIN_COLS, MAX_COLS),
     cells: layout.cells,
+    lockedCells: layout.lockedCells && typeof layout.lockedCells === "object" ? layout.lockedCells : {},
     stocks: layout.stocks,
   };
 }
@@ -235,6 +240,7 @@ function App() {
   const [userEdits, setUserEdits] = useState<
     Record<string, { username: string; password: string; role: "admin" | "assistant" }>
   >({});
+  const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
   const [teamError, setTeamError] = useState("");
   const [path, setPath] = useState(window.location.pathname);
   const [loadingLayout, setLoadingLayout] = useState(false);
@@ -260,7 +266,14 @@ function App() {
     return new Map(layout.stocks.map((stock) => [stock.id, stock]));
   }, [layout.stocks]);
 
+  const lockedSet = useMemo(() => new Set(Object.keys(layout.lockedCells)), [layout.lockedCells]);
   const selectedSet = useMemo(() => new Set(selectedCells), [selectedCells]);
+  const selectedUnlockedCells = useMemo(
+    () => selectedCells.filter((key) => isAdmin || !lockedSet.has(key)),
+    [isAdmin, lockedSet, selectedCells],
+  );
+  const selectedLockedCount = selectedCells.length - selectedUnlockedCells.length;
+  const totalLockedCells = Object.keys(layout.lockedCells).length;
 
   const selectedStockIds = useMemo(() => {
     const ids = new Set<string>();
@@ -281,12 +294,12 @@ function App() {
     for (let row = 1; row <= layout.rows; row += 1) {
       for (let col = 1; col <= layout.cols; col += 1) {
         const key = cellKey(row, col);
-        next.push({ key, row, col, stock: stockById.get(layout.cells[key]) });
+        next.push({ key, row, col, locked: Boolean(layout.lockedCells[key]), stock: stockById.get(layout.cells[key]) });
       }
     }
 
     return next;
-  }, [layout.rows, layout.cols, layout.cells, stockById]);
+  }, [layout.rows, layout.cols, layout.cells, layout.lockedCells, stockById]);
 
   const searchMatches = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -586,6 +599,7 @@ function App() {
     updateSharedLayout(
       (current) => {
         const cells: Record<string, string> = {};
+        const lockedCells: Record<string, true> = {};
 
         Object.entries(current.cells).forEach(([key, stockId]) => {
           const { row, col } = parseCellKey(key);
@@ -594,7 +608,14 @@ function App() {
           }
         });
 
-        return { ...current, rows, cols, cells };
+        Object.entries(current.lockedCells).forEach(([key, locked]) => {
+          const { row, col } = parseCellKey(key);
+          if (locked && row <= rows && col <= cols) {
+            lockedCells[key] = true;
+          }
+        });
+
+        return { ...current, rows, cols, cells, lockedCells };
       },
       {
         action: "resize_map",
@@ -682,7 +703,15 @@ function App() {
   }
 
   function applyStockToSelection() {
-    if (selectedCells.length === 0 || (!draft.name.trim() && !draft.sku.trim())) {
+    if (selectedUnlockedCells.length === 0) {
+      if (selectedLockedCount > 0) {
+        setSyncStatus("error");
+        setSyncError("Selected cells are locked. Ask an admin to unlock them first.");
+      }
+      return;
+    }
+
+    if (!draft.name.trim() && !draft.sku.trim()) {
       return;
     }
 
@@ -702,7 +731,7 @@ function App() {
     updateSharedLayout(
       (current) => {
         const cells = { ...current.cells };
-        selectedCells.forEach((key) => {
+        selectedUnlockedCells.forEach((key) => {
           cells[key] = stockId;
         });
 
@@ -715,7 +744,7 @@ function App() {
       },
       {
         action: editingStockId ? "update_stock" : "assign_stock",
-        summary: `${user?.name ?? "User"} changed ${formatCellSelection(selectedCells)} to ${stock.name}`,
+        summary: `${user?.name ?? "User"} changed ${formatCellSelection(selectedUnlockedCells)} to ${stock.name}`,
       },
     );
 
@@ -723,44 +752,95 @@ function App() {
   }
 
   function clearSelectedCells() {
-    if (selectedCells.length === 0) {
+    if (selectedUnlockedCells.length === 0) {
+      if (selectedLockedCount > 0) {
+        setSyncStatus("error");
+        setSyncError("Selected cells are locked. Ask an admin to unlock them first.");
+      }
       return;
     }
 
     updateSharedLayout(
       (current) => {
         const cells = { ...current.cells };
-        selectedCells.forEach((key) => {
+        selectedUnlockedCells.forEach((key) => {
           delete cells[key];
         });
         return { ...current, cells };
       },
       {
         action: "clear_cells",
-        summary: `${user?.name ?? "User"} cleared ${formatCellSelection(selectedCells)}`,
+        summary: `${user?.name ?? "User"} cleared ${formatCellSelection(selectedUnlockedCells)}`,
+      },
+    );
+  }
+
+  function lockSelectedCells() {
+    if (!isAdmin || selectedCells.length === 0) {
+      return;
+    }
+
+    updateSharedLayout(
+      (current) => {
+        const lockedCells = { ...current.lockedCells };
+        selectedCells.forEach((key) => {
+          lockedCells[key] = true;
+        });
+        return { ...current, lockedCells };
+      },
+      {
+        action: "lock_cells",
+        summary: `${user?.name ?? "Admin"} locked ${formatCellSelection(selectedCells)}`,
+      },
+    );
+  }
+
+  function unlockSelectedCells() {
+    if (!isAdmin || selectedCells.length === 0) {
+      return;
+    }
+
+    updateSharedLayout(
+      (current) => {
+        const lockedCells = { ...current.lockedCells };
+        selectedCells.forEach((key) => {
+          delete lockedCells[key];
+        });
+        return { ...current, lockedCells };
+      },
+      {
+        action: "unlock_cells",
+        summary: `${user?.name ?? "Admin"} unlocked ${formatCellSelection(selectedCells)}`,
       },
     );
   }
 
   function deleteStock(stockId: string) {
     const stock = stockById.get(stockId);
-    const affectedCells = Object.entries(layout.cells)
-      .filter(([, assignedStockId]) => assignedStockId === stockId)
-      .map(([key]) => key);
+    const assignedCells = Object.entries(layout.cells).filter(([, assignedStockId]) => assignedStockId === stockId);
+    const affectedCells = assignedCells.filter(([key]) => isAdmin || !layout.lockedCells[key]).map(([key]) => key);
+
+    if (!isAdmin && assignedCells.length > 0 && affectedCells.length === 0) {
+      setSyncStatus("error");
+      setSyncError("That stock is only in locked cells. Ask an admin to unlock it first.");
+      return;
+    }
 
     updateSharedLayout(
       (current) => {
         const cells = { ...current.cells };
         Object.entries(cells).forEach(([key, assignedStockId]) => {
-          if (assignedStockId === stockId) {
+          if (assignedStockId === stockId && (isAdmin || !current.lockedCells[key])) {
             delete cells[key];
           }
         });
 
+        const stockStillAssigned = Object.values(cells).includes(stockId);
+
         return {
           ...current,
           cells,
-          stocks: current.stocks.filter((item) => item.id !== stockId),
+          stocks: stockStillAssigned ? current.stocks : current.stocks.filter((item) => item.id !== stockId),
         };
       },
       {
@@ -1094,16 +1174,36 @@ function App() {
 
                     <label className="field">
                       <span>New password</span>
-                      <input
-                        value={edit.password}
-                        type="password"
-                        onChange={(event) =>
-                          setUserEdits({
-                            ...userEdits,
-                            [teamUser.id]: { ...edit, password: event.target.value },
-                          })
-                        }
-                      />
+                      <div className="password-field">
+                        <input
+                          value={edit.password}
+                          type={visiblePasswords[teamUser.id] ? "text" : "password"}
+                          onChange={(event) =>
+                            setUserEdits({
+                              ...userEdits,
+                              [teamUser.id]: { ...edit, password: event.target.value },
+                            })
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="password-toggle"
+                          onClick={() =>
+                            setVisiblePasswords({
+                              ...visiblePasswords,
+                              [teamUser.id]: !visiblePasswords[teamUser.id],
+                            })
+                          }
+                          title={visiblePasswords[teamUser.id] ? "Hide password" : "Show password"}
+                          aria-label={visiblePasswords[teamUser.id] ? "Hide password" : "Show password"}
+                        >
+                          {visiblePasswords[teamUser.id] ? (
+                            <EyeOff size={17} aria-hidden="true" />
+                          ) : (
+                            <Eye size={17} aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
                     </label>
 
                     <button type="button" className="primary-button" onClick={() => saveTeamMember(teamUser.id)}>
@@ -1222,6 +1322,10 @@ function App() {
                 <span>{layout.stocks.length}</span>
                 <p>Stocks</p>
               </div>
+              <div>
+                <span>{totalLockedCells}</span>
+                <p>Locked</p>
+              </div>
             </div>
           </section>
 
@@ -1231,6 +1335,10 @@ function App() {
               <h2>Selection</h2>
               <span className="count-pill">{selectedCells.length}</span>
             </div>
+
+            {selectedLockedCount > 0 && !isAdmin && (
+              <p className="notice error">{selectedLockedCount} selected cell{selectedLockedCount === 1 ? " is" : "s are"} locked.</p>
+            )}
 
             <label className="field">
               <span>Stock</span>
@@ -1306,6 +1414,19 @@ function App() {
                 Clear cells
               </button>
             </div>
+
+            {isAdmin && (
+              <div className="button-row">
+                <button type="button" className="secondary-button" onClick={lockSelectedCells}>
+                  <Lock size={17} aria-hidden="true" />
+                  Lock cells
+                </button>
+                <button type="button" className="secondary-button" onClick={unlockSelectedCells}>
+                  <Unlock size={17} aria-hidden="true" />
+                  Unlock cells
+                </button>
+              </div>
+            )}
           </section>
         </aside>
 
@@ -1352,16 +1473,16 @@ function App() {
                 const matchesSearch = cell.stock ? searchMatches.has(cell.stock.id) : false;
                 const dimmed = searchActive && !matchesSearch;
                 const textColor = cell.stock ? readableTextColor(cell.stock.color) : undefined;
-                const title = cell.stock
-                  ? `${cellLabel(cell.row, cell.col)} | ${cell.stock.name} ${cell.stock.sku}`.trim()
-                  : cellLabel(cell.row, cell.col);
+                const title = `${cellLabel(cell.row, cell.col)}${cell.locked ? " | Locked" : ""}${
+                  cell.stock ? ` | ${cell.stock.name} ${cell.stock.sku}` : ""
+                }`.trim();
 
                 return (
                   <button
                     key={cell.key}
                     type="button"
                     data-cell-key={cell.key}
-                    className={`cell ${selected ? "selected" : ""} ${cell.stock ? "filled" : ""} ${
+                    className={`cell ${selected ? "selected" : ""} ${cell.locked ? "locked" : ""} ${cell.stock ? "filled" : ""} ${
                       matchesSearch ? "search-match" : ""
                     } ${dimmed ? "dimmed" : ""}`}
                     style={{
@@ -1375,6 +1496,7 @@ function App() {
                     aria-label={title}
                   >
                     <span>{cellLabel(cell.row, cell.col)}</span>
+                    {cell.locked && <Lock className="cell-lock" size={10} aria-hidden="true" />}
                     {cell.stock && <strong>{cell.stock.sku || cell.stock.name.slice(0, 8)}</strong>}
                   </button>
                 );
