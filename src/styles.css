@@ -509,6 +509,111 @@ select:disabled {
   border-color: #f1b8ad;
 }
 
+.quick-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.quick-panel .panel-heading {
+  margin-bottom: 0;
+}
+
+.scan-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.scan-row .field {
+  margin-top: 0;
+}
+
+.move-panel,
+.quick-update {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  background: #eff5f0;
+  border: 1px solid #dce7df;
+  border-radius: 8px;
+}
+
+.move-panel strong,
+.move-panel span,
+.quick-update strong,
+.quick-update span,
+.quick-result-main strong,
+.quick-result-main small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.move-panel strong,
+.quick-update strong,
+.quick-result-main strong {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.move-panel span,
+.quick-update span,
+.quick-result-main small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.compact-actions {
+  margin-top: 0;
+}
+
+.quick-update-row {
+  align-items: end;
+}
+
+.quick-update-row .field {
+  margin-top: 0;
+}
+
+.quick-update-row .secondary-button {
+  min-height: 40px;
+}
+
+.quick-results {
+  display: grid;
+  gap: 8px;
+  max-height: 282px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.quick-result {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 9px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.quick-result-main {
+  min-width: 0;
+  padding: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+}
+
+.quick-result-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .field-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -972,6 +1077,19 @@ select:disabled {
     padding: 12px;
   }
 
+  .scan-row {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .scan-row .field {
+    grid-column: 1 / -1;
+  }
+
+  .scan-row .primary-button,
+  .scan-row .secondary-button {
+    width: 100%;
+  }
+
   .field-row,
   .stat-grid {
     grid-template-columns: 1fr;
@@ -993,5 +1111,18 @@ select:disabled {
 
   .cell {
     min-width: 32px;
+  }
+
+  .quick-result {
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+
+  .quick-result-actions {
+    grid-column: 1 / -1;
+  }
+
+  .quick-result-actions .icon-button {
+    flex: 1 1 0;
+    width: auto;
   }
 }

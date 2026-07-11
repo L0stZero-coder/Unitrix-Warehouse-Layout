@@ -151,7 +151,8 @@ app.put("/api/layout", requireAuth, (req, res) => {
       nextLayout.cols !== currentLayout.cols ||
       nextLayout.warehouseName !== currentLayout.warehouseName ||
       !lockedCellsMatch(nextLayout.lockedCells, currentLayout.lockedCells) ||
-      !lockedCellContentsMatch(nextLayout.cells, currentLayout.cells, currentLayout.lockedCells))
+      !lockedCellContentsMatch(nextLayout.cells, currentLayout.cells, currentLayout.lockedCells) ||
+      !lockedStockDetailsMatch(nextLayout.stocks, currentLayout.stocks, currentLayout.cells, currentLayout.lockedCells))
   ) {
     res.status(403).json({ error: "Only admins can change the warehouse name, grid size, or locked cells." });
     return;
@@ -473,6 +474,26 @@ function lockedCellsMatch(nextLockedCells, currentLockedCells) {
 
 function lockedCellContentsMatch(nextCells, currentCells, lockedCells) {
   return Object.keys(lockedCells ?? {}).every((key) => (nextCells?.[key] ?? null) === (currentCells?.[key] ?? null));
+}
+
+function lockedStockDetailsMatch(nextStocks, currentStocks, currentCells, lockedCells) {
+  const lockedStockIds = new Set(
+    Object.keys(lockedCells ?? {})
+      .map((key) => currentCells?.[key])
+      .filter((stockId) => typeof stockId === "string"),
+  );
+  const nextById = new Map((nextStocks ?? []).map((stock) => [stock.id, stock]));
+  const currentById = new Map((currentStocks ?? []).map((stock) => [stock.id, stock]));
+
+  return [...lockedStockIds].every((stockId) => stockDetailsFingerprint(nextById.get(stockId)) === stockDetailsFingerprint(currentById.get(stockId)));
+}
+
+function stockDetailsFingerprint(stock) {
+  if (!stock) {
+    return "";
+  }
+
+  return JSON.stringify([stock.name, stock.sku, stock.quantity, stock.zone, stock.notes, stock.color]);
 }
 
 function normalizeStock(stock) {

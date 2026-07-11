@@ -1,4 +1,5 @@
 import {
+  ArrowRightLeft,
   Boxes,
   Check,
   Clock,
@@ -9,6 +10,8 @@ import {
   EyeOff,
   FileDown,
   Grid3X3,
+  ImageDown,
+  LocateFixed,
   Lock,
   LogIn,
   LogOut,
@@ -18,6 +21,7 @@ import {
   RefreshCcw,
   Search,
   ShieldCheck,
+  ScanLine,
   Trash2,
   Unlock,
   Upload,
@@ -39,6 +43,14 @@ import {
   updateUser,
 } from "./api";
 import { AuditEntry, AuthUser, SaveAudit, StockDraft, StockItem, WarehouseLayout, WarehouseUser } from "./types";
+
+type BarcodeDetectorLike = {
+  detect(source: ImageBitmapSource): Promise<Array<{ rawValue: string }>>;
+};
+
+type BarcodeDetectorWindow = Window & {
+  BarcodeDetector?: new (options?: { formats?: string[] }) => BarcodeDetectorLike;
+};
 
 const MIN_ROWS = 1;
 const MAX_ROWS = 100;
@@ -192,6 +204,10 @@ function readableTextColor(hex: string) {
 
 function downloadFile(filename: string, content: string, type: string) {
   const blob = new Blob([content], { type });
+  downloadBlob(filename, blob);
+}
+
+function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
 
@@ -201,8 +217,24 @@ function downloadFile(filename: string, content: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
+function fileSlug(value: string, fallback: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || fallback;
+}
+
 function csvValue(value: string) {
   return `"${value.replace(/"/g, '""')}"`;
+}
+
+function normaliseSearch(value: string) {
+  return value.trim().toLowerCase();
+}
+
+function stockMatchesTerm(stock: StockItem, term: string, locations: string[]) {
+  if (!term) {
+    return false;
+  }
+
+  return [stock.name, stock.sku, stock.quantity, ...locations].some((value) => value.toLowerCase().includes(term));
 }
 
 function getErrorMessage(error: unknown) {
@@ -254,8 +286,12 @@ function App() {
   const [draft, setDraft] = useState<StockDraft>(emptyDraft);
   const [editingStockId, setEditingStockId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
+  const [scanTerm, setScanTerm] = useState("");
+  const [quickMessage, setQuickMessage] = useState("");
+  const [movingStockId, setMovingStockId] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState("");
   const importInputRef = useRef<HTMLInputElement>(null);
+  const scanImageInputRef = useRef<HTMLInputElement>(null);
   const saveSequence = useRef(0);
   const syncStatusRef = useRef(syncStatus);
 
@@ -301,19 +337,65 @@ function App() {
     return next;
   }, [layout.rows, layout.cols, layout.cells, layout.lockedCells, stockById]);
 
+  const stockLocations = useMemo(() => {
+    const locations = new Map<string, string[]>();
+
+    Object.entries(layout.cells).forEach(([key, stockId]) => {
+      const { row, col } = parseCellKey(key);
+      const next = locations.get(stockId) ?? [];
+      next.push(cellLabel(row, col));
+      locations.set(stockId, next);
+    });
+
+    return locations;
+  }, [layout.cells]);
+
   const searchMatches = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase();
+    const term = normaliseSearch(searchTerm);
 
     if (!term) {
       return new Set<string>();
     }
 
     return new Set(
-      layout.stocks
-        .filter((stock) => [stock.name, stock.sku].some((value) => value.toLowerCase().includes(term)))
-        .map((stock) => stock.id),
+      layout.stocks.filter((stock) => stockMatchesTerm(stock, term, stockLocations.get(stock.id) ?? [])).map((stock) => stock.id),
     );
-  }, [layout.stocks, searchTerm]);
+  }, [layout.stocks, searchTerm, stockLocations]);
+
+  const cellSearchMatches = useMemo(() => {
+    const term = normaliseSearch(searchTerm);
+
+    if (!term) {
+      return new Set<string>();
+    }
+
+    return new Set(
+      cells
+        .filter((cell) => cellLabel(cell.row, cell.col).toLowerCase().includes(term) || (cell.stock && searchMatches.has(cell.stock.id)))
+        .map((cell) => cell.key),
+    );
+  }, [cells, searchMatches, searchTerm]);
+
+  const quickResults = useMemo(() => {
+    const term = normaliseSearch(scanTerm || searchTerm);
+    const stocks = [...layout.stocks].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+
+    if (!term) {
+      return stocks.slice(0, 5);
+    }
+
+    return stocks.filter((stock) => stockMatchesTerm(stock, term, stockLocations.get(stock.id) ?? [])).slice(0, 8);
+  }, [layout.stocks, scanTerm, searchTerm, stockLocations]);
+
+  const activeStock = editingStockId ? stockById.get(editingStockId) ?? null : null;
+  const movingStock = movingStockId ? stockById.get(movingStockId) ?? null : null;
+  const activeStockLockedCellCount = useMemo(() => {
+    if (!editingStockId) {
+      return 0;
+    }
+
+    return Object.entries(layout.cells).filter(([key, stockId]) => stockId === editingStockId && layout.lockedCells[key]).length;
+  }, [editingStockId, layout.cells, layout.lockedCells]);
 
   const stockCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -521,6 +603,9 @@ function App() {
     setSelectedCells([]);
     setEditingStockId(null);
     setDraft(emptyDraft);
+    setScanTerm("");
+    setQuickMessage("");
+    setMovingStockId(null);
   }
 
   function navigate(nextPath: string) {
@@ -674,12 +759,32 @@ function App() {
     return cell?.dataset.cellKey ?? null;
   }
 
+  function scrollCellIntoView(key: string) {
+    window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`[data-cell-key="${key}"]`)?.scrollIntoView({
+        block: "center",
+        inline: "center",
+      });
+    });
+  }
+
+  function selectCell(key: string) {
+    setGridMode("select");
+    setSelectedCells([key]);
+    scrollCellIntoView(key);
+  }
+
   function selectStockCells(stockId: string) {
-    setSelectedCells(
-      Object.entries(layout.cells)
-        .filter(([, assignedStockId]) => assignedStockId === stockId)
-        .map(([key]) => key),
-    );
+    const keys = Object.entries(layout.cells)
+      .filter(([, assignedStockId]) => assignedStockId === stockId)
+      .map(([key]) => key);
+
+    setGridMode("select");
+    setSelectedCells(keys);
+
+    if (keys[0]) {
+      scrollCellIntoView(keys[0]);
+    }
   }
 
   function loadStock(stockId: string) {
@@ -700,6 +805,187 @@ function App() {
       notes: stock.notes,
       color: stock.color,
     });
+  }
+
+  function chooseStock(stockId: string) {
+    const stock = stockById.get(stockId);
+
+    loadStock(stockId);
+    selectStockCells(stockId);
+    setSearchTerm(stock?.sku || stock?.name || "");
+    setQuickMessage(stock ? `${stock.name} selected` : "");
+  }
+
+  function startMoveStock(stockId: string) {
+    const stock = stockById.get(stockId);
+
+    if (!stock) {
+      return;
+    }
+
+    setMovingStockId(stock.id);
+    setEditingStockId(stock.id);
+    setDraft({
+      name: stock.name,
+      sku: stock.sku,
+      quantity: stock.quantity,
+      zone: stock.zone,
+      notes: stock.notes,
+      color: stock.color,
+    });
+    setGridMode("select");
+    setSelectedCells([]);
+    setQuickMessage(`${stock.name} ready to move`);
+  }
+
+  function handleScanSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    runQuickSearch(scanTerm);
+  }
+
+  function runQuickSearch(value: string) {
+    const term = normaliseSearch(value);
+
+    if (!term) {
+      setQuickMessage("");
+      return;
+    }
+
+    setSearchTerm(value.trim());
+
+    const exactCell = cells.find((cell) => cellLabel(cell.row, cell.col).toLowerCase() === term);
+
+    if (exactCell) {
+      selectCell(exactCell.key);
+      setQuickMessage(`${cellLabel(exactCell.row, exactCell.col)} selected`);
+      return;
+    }
+
+    const matches = layout.stocks.filter((stock) => stockMatchesTerm(stock, term, stockLocations.get(stock.id) ?? []));
+    const exactStock =
+      matches.find((stock) => stock.sku.toLowerCase() === term || stock.name.toLowerCase() === term) ??
+      (matches.length === 1 ? matches[0] : null);
+
+    if (exactStock) {
+      chooseStock(exactStock.id);
+      return;
+    }
+
+    setQuickMessage(matches.length > 0 ? `${matches.length} matches found` : "No matching stock");
+  }
+
+  async function handleScanImage(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+
+    if (!file) {
+      return;
+    }
+
+    const Detector = (window as BarcodeDetectorWindow).BarcodeDetector;
+
+    if (!Detector || !("createImageBitmap" in window)) {
+      setSyncStatus("error");
+      setSyncError("Camera barcode detection is not available in this browser. Use the scan field instead.");
+      return;
+    }
+
+    try {
+      const bitmap = await createImageBitmap(file);
+      const detector = new Detector({
+        formats: ["aztec", "code_128", "code_39", "code_93", "data_matrix", "ean_13", "ean_8", "itf", "pdf417", "qr_code", "upc_a", "upc_e"],
+      });
+      const results = await detector.detect(bitmap);
+      bitmap.close();
+      const value = results[0]?.rawValue?.trim();
+
+      if (!value) {
+        setSyncStatus("error");
+        setSyncError("No barcode was found in that image.");
+        return;
+      }
+
+      setScanTerm(value);
+      runQuickSearch(value);
+    } catch (error) {
+      setSyncStatus("error");
+      setSyncError(getErrorMessage(error));
+    }
+  }
+
+  function moveStockToSelection() {
+    if (!movingStockId || selectedUnlockedCells.length === 0) {
+      setSyncStatus("error");
+      setSyncError("Select the destination cells before moving stock.");
+      return;
+    }
+
+    const stock = stockById.get(movingStockId);
+
+    updateSharedLayout(
+      (current) => {
+        const cells = { ...current.cells };
+
+        Object.entries(cells).forEach(([key, assignedStockId]) => {
+          if (assignedStockId === movingStockId && (isAdmin || !current.lockedCells[key])) {
+            delete cells[key];
+          }
+        });
+
+        selectedUnlockedCells.forEach((key) => {
+          cells[key] = movingStockId;
+        });
+
+        return { ...current, cells };
+      },
+      {
+        action: "assign_stock",
+        summary: `${user?.name ?? "User"} moved ${stock?.name ?? "stock"} to ${formatCellSelection(selectedUnlockedCells)}`,
+      },
+    );
+
+    setMovingStockId(null);
+    setQuickMessage(`${stock?.name ?? "Stock"} moved`);
+  }
+
+  function saveStockDetails() {
+    if (!editingStockId) {
+      return;
+    }
+
+    if (!isAdmin && activeStockLockedCellCount > 0) {
+      setSyncStatus("error");
+      setSyncError("That stock appears in locked cells. Ask an admin to unlock it before changing details.");
+      return;
+    }
+
+    if (!draft.name.trim() && !draft.sku.trim()) {
+      return;
+    }
+
+    const stock: StockItem = {
+      id: editingStockId,
+      name: draft.name.trim() || "Unnamed stock",
+      sku: draft.sku.trim(),
+      quantity: draft.quantity.trim(),
+      zone: draft.zone.trim(),
+      notes: draft.notes.trim(),
+      color: draft.color,
+      updatedAt: new Date().toISOString(),
+    };
+
+    updateSharedLayout(
+      (current) => ({
+        ...current,
+        stocks: current.stocks.map((item) => (item.id === stock.id ? stock : item)),
+      }),
+      {
+        action: "edit_stock",
+        summary: `${user?.name ?? "User"} updated ${stock.name}`,
+      },
+    );
+
+    setQuickMessage(`${stock.name} updated`);
   }
 
   function applyStockToSelection() {
@@ -877,11 +1163,14 @@ function App() {
     setEditingStockId(null);
     setDraft(emptyDraft);
     setSearchTerm("");
+    setScanTerm("");
+    setQuickMessage("");
+    setMovingStockId(null);
   }
 
   function exportJson() {
     downloadFile(
-      `${layout.warehouseName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "warehouse"}-layout.json`,
+      `${fileSlug(layout.warehouseName, "warehouse")}-layout.json`,
       JSON.stringify(layout, null, 2),
       "application/json",
     );
@@ -907,10 +1196,110 @@ function App() {
     });
 
     downloadFile(
-      `${layout.warehouseName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "warehouse"}-stock-map.csv`,
+      `${fileSlug(layout.warehouseName, "warehouse")}-stock-map.csv`,
       rows.map((row) => row.join(",")).join("\n"),
       "text/csv",
     );
+  }
+
+  function exportGridImage() {
+    const cellSize = layout.rows > 60 || layout.cols > 60 ? 22 : layout.rows > 36 || layout.cols > 36 ? 28 : 38;
+    const headerHeight = 74;
+    const rowHeaderWidth = 46;
+    const columnHeaderHeight = 24;
+    const gridWidth = layout.cols * cellSize;
+    const gridHeight = layout.rows * cellSize;
+    const legendRows = Math.ceil(Math.max(layout.stocks.length, 1) / 3);
+    const legendHeight = 34 + legendRows * 28;
+    const padding = 24;
+    const width = rowHeaderWidth + gridWidth + padding * 2;
+    const height = headerHeight + columnHeaderHeight + gridHeight + legendHeight + padding;
+    const scale = Math.min(2, window.devicePixelRatio || 1);
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+
+    if (!context) {
+      return;
+    }
+
+    canvas.width = Math.ceil(width * scale);
+    canvas.height = Math.ceil(height * scale);
+    context.scale(scale, scale);
+    context.fillStyle = "#f4f7f5";
+    context.fillRect(0, 0, width, height);
+
+    context.fillStyle = "#172033";
+    context.font = "700 24px Inter, Arial, sans-serif";
+    context.fillText(layout.warehouseName || "Warehouse Layout", padding, 34);
+    context.fillStyle = "#63706a";
+    context.font = "700 12px Inter, Arial, sans-serif";
+    context.fillText(`${layout.rows} rows x ${layout.cols} columns | ${filledCells} filled | ${totalLockedCells} locked`, padding, 56);
+
+    const left = padding + rowHeaderWidth;
+    const top = headerHeight + columnHeaderHeight;
+
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = "#63706a";
+    context.font = "700 9px Inter, Arial, sans-serif";
+
+    for (let col = 1; col <= layout.cols; col += 1) {
+      const label = columnName(col);
+      context.fillText(label, left + (col - 0.5) * cellSize, headerHeight + columnHeaderHeight / 2);
+    }
+
+    for (let row = 1; row <= layout.rows; row += 1) {
+      context.fillText(String(row), padding + rowHeaderWidth / 2, top + (row - 0.5) * cellSize);
+    }
+
+    cells.forEach((cell) => {
+      const x = left + (cell.col - 1) * cellSize;
+      const y = top + (cell.row - 1) * cellSize;
+      const fill = cell.stock?.color ?? "#ffffff";
+
+      context.fillStyle = fill;
+      context.fillRect(x, y, cellSize, cellSize);
+      context.strokeStyle = "#d8dfda";
+      context.lineWidth = 1;
+      context.strokeRect(x, y, cellSize, cellSize);
+
+      if (cell.locked) {
+        context.strokeStyle = "rgba(18, 24, 38, 0.58)";
+        context.lineWidth = 2;
+        context.strokeRect(x + 2, y + 2, cellSize - 4, cellSize - 4);
+      }
+
+      if (cell.stock && cellSize >= 28) {
+        context.fillStyle = readableTextColor(cell.stock.color);
+        context.font = `800 ${cellSize >= 36 ? 10 : 8}px Inter, Arial, sans-serif`;
+        context.fillText((cell.stock.sku || cell.stock.name).slice(0, cellSize >= 36 ? 8 : 5), x + cellSize / 2, y + cellSize / 2);
+      }
+    });
+
+    const legendTop = top + gridHeight + 26;
+    context.textAlign = "left";
+    context.fillStyle = "#172033";
+    context.font = "800 14px Inter, Arial, sans-serif";
+    context.fillText("Legend", padding, legendTop);
+
+    const legendColumnWidth = Math.max(180, (width - padding * 2) / 3);
+    layout.stocks.forEach((stock, index) => {
+      const x = padding + (index % 3) * legendColumnWidth;
+      const y = legendTop + 26 + Math.floor(index / 3) * 28;
+      context.fillStyle = stock.color;
+      context.fillRect(x, y - 11, 16, 16);
+      context.strokeStyle = "rgba(0, 0, 0, 0.18)";
+      context.strokeRect(x, y - 11, 16, 16);
+      context.fillStyle = "#172033";
+      context.font = "700 11px Inter, Arial, sans-serif";
+      context.fillText(`${stock.sku || stock.name} (${stockCounts.get(stock.id) ?? 0})`, x + 24, y + 1);
+    });
+
+    canvas.toBlob((blob) => {
+      if (blob) {
+        downloadBlob(`${fileSlug(layout.warehouseName, "warehouse")}-grid.png`, blob);
+      }
+    }, "image/png");
   }
 
   function importJson(event: ChangeEvent<HTMLInputElement>) {
@@ -939,6 +1328,9 @@ function App() {
         setSelectedCells([]);
         setEditingStockId(null);
         setDraft(emptyDraft);
+        setScanTerm("");
+        setQuickMessage("");
+        setMovingStockId(null);
       } catch {
         window.alert("The selected file could not be imported.");
       }
@@ -1099,6 +1491,10 @@ function App() {
               <button type="button" className="ghost-button" onClick={exportCsv}>
                 <FileDown size={17} aria-hidden="true" />
                 CSV
+              </button>
+              <button type="button" className="ghost-button" onClick={exportGridImage}>
+                <ImageDown size={17} aria-hidden="true" />
+                PNG
               </button>
               <button type="button" className="icon-button" onClick={resetMap} title="Reset map" aria-label="Reset map">
                 <RefreshCcw size={18} aria-hidden="true" />
@@ -1329,6 +1725,109 @@ function App() {
             </div>
           </section>
 
+          <section className="panel-block quick-panel">
+            <div className="panel-heading">
+              <ScanLine size={18} aria-hidden="true" />
+              <h2>Quick Stock</h2>
+              {movingStock && <span className="count-pill">Move</span>}
+            </div>
+
+            <form className="scan-row" onSubmit={handleScanSubmit}>
+              <label className="field">
+                <span>Scan or search</span>
+                <input
+                  value={scanTerm}
+                  onChange={(event) => setScanTerm(event.target.value)}
+                  placeholder="SKU, barcode, stock, or cell"
+                  enterKeyHint="search"
+                  inputMode="search"
+                  autoCapitalize="characters"
+                />
+              </label>
+              <button type="submit" className="primary-button">
+                <Search size={17} aria-hidden="true" />
+                Find
+              </button>
+              <button type="button" className="secondary-button" onClick={() => scanImageInputRef.current?.click()}>
+                <ScanLine size={17} aria-hidden="true" />
+                Camera
+              </button>
+              <input
+                ref={scanImageInputRef}
+                className="hidden-input"
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleScanImage}
+              />
+            </form>
+
+            {quickMessage && <p className="notice">{quickMessage}</p>}
+
+            {movingStock && (
+              <div className="move-panel">
+                <div>
+                  <strong>{movingStock.name}</strong>
+                  <span>{selectedUnlockedCells.length} destination cell{selectedUnlockedCells.length === 1 ? "" : "s"}</span>
+                </div>
+                <div className="button-row compact-actions">
+                  <button type="button" className="primary-button" onClick={moveStockToSelection}>
+                    <ArrowRightLeft size={17} aria-hidden="true" />
+                    Move here
+                  </button>
+                  <button type="button" className="secondary-button" onClick={() => setMovingStockId(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeStock && (
+              <div className="quick-update">
+                <div>
+                  <strong>{activeStock.name}</strong>
+                  <span>{stockLocations.get(activeStock.id)?.join(", ") || "Unmapped"}</span>
+                </div>
+                <div className="field-row quick-update-row">
+                  <label className="field">
+                    <span>Qty</span>
+                    <input value={draft.quantity} onChange={(event) => setDraft({ ...draft, quantity: event.target.value })} />
+                  </label>
+                  <button type="button" className="secondary-button" onClick={saveStockDetails}>
+                    <Check size={17} aria-hidden="true" />
+                    Update
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="quick-results">
+              {quickResults.map((stock) => {
+                const count = stockCounts.get(stock.id) ?? 0;
+
+                return (
+                  <article className="quick-result" key={stock.id}>
+                    <span className="legend-swatch" style={{ backgroundColor: stock.color }} />
+                    <button type="button" className="quick-result-main" onClick={() => chooseStock(stock.id)}>
+                      <strong>{stock.name}</strong>
+                      <small>
+                        {stock.sku || "No SKU"} | {count} cells
+                      </small>
+                    </button>
+                    <div className="quick-result-actions">
+                      <button type="button" className="icon-button" onClick={() => chooseStock(stock.id)} title="Select stock" aria-label={`Select ${stock.name}`}>
+                        <LocateFixed size={16} aria-hidden="true" />
+                      </button>
+                      <button type="button" className="icon-button" onClick={() => startMoveStock(stock.id)} title="Move stock" aria-label={`Move ${stock.name}`}>
+                        <ArrowRightLeft size={16} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
           <section className="panel-block">
             <div className="panel-heading">
               <Boxes size={18} aria-hidden="true" />
@@ -1470,7 +1969,7 @@ function App() {
               {cells.map((cell) => {
                 const selected = selectedSet.has(cell.key);
                 const searchActive = searchTerm.trim().length > 0;
-                const matchesSearch = cell.stock ? searchMatches.has(cell.stock.id) : false;
+                const matchesSearch = cellSearchMatches.has(cell.key);
                 const dimmed = searchActive && !matchesSearch;
                 const textColor = cell.stock ? readableTextColor(cell.stock.color) : undefined;
                 const title = `${cellLabel(cell.row, cell.col)}${cell.locked ? " | Locked" : ""}${
