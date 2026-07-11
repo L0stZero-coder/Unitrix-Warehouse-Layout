@@ -22,6 +22,8 @@ export type StockItem = {
   updatedAt: string;
 };
 
+export type AisleCellRole = "start" | "middle" | "end" | "single";
+
 export type WarehouseLayout = {
   version: 1;
   warehouseName: string;
@@ -29,7 +31,7 @@ export type WarehouseLayout = {
   cols: number;
   cells: Record<string, string>;
   lockedCells: Record<string, true>;
-  aisleCells: Record<string, true>;
+  aisleCells: Record<string, AisleCellRole>;
   stocks: StockItem[];
 };
 

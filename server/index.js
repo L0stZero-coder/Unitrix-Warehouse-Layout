@@ -152,7 +152,7 @@ app.put("/api/layout", requireAuth, (req, res) => {
       nextLayout.cols !== currentLayout.cols ||
       nextLayout.warehouseName !== currentLayout.warehouseName ||
       !lockedCellsMatch(nextLayout.lockedCells, currentLayout.lockedCells) ||
-      !cellKeySetMatch(nextLayout.aisleCells, currentLayout.aisleCells) ||
+      !aisleCellsMatch(nextLayout.aisleCells, currentLayout.aisleCells) ||
       !lockedCellContentsMatch(nextLayout.cells, currentLayout.cells, currentLayout.lockedCells) ||
       !lockedStockDetailsMatch(nextLayout.stocks, currentLayout.stocks, currentLayout.cells, currentLayout.lockedCells) ||
       !stockRecordsPreserved(nextLayout.stocks, currentLayout.stocks))
@@ -464,7 +464,9 @@ function normalizeLayout(value) {
     .forEach(([key, aisle]) => {
       const match = /^(\d+):(\d+)$/.exec(key);
 
-      if (!match || aisle !== true) {
+      const normalizedAisle = normalizeAisleRole(aisle);
+
+      if (!match || !normalizedAisle) {
         return;
       }
 
@@ -472,7 +474,7 @@ function normalizeLayout(value) {
       const col = Number(match[2]);
 
       if (row >= 1 && row <= rows && col >= 1 && col <= cols) {
-        aisleCells[key] = true;
+        aisleCells[key] = normalizedAisle;
         delete cells[key];
         delete lockedCells[key];
       }
@@ -494,11 +496,29 @@ function lockedCellsMatch(nextLockedCells, currentLockedCells) {
   return cellKeySetMatch(nextLockedCells, currentLockedCells);
 }
 
+function aisleCellsMatch(nextAisleCells, currentAisleCells) {
+  const nextEntries = Object.entries(nextAisleCells ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const currentEntries = Object.entries(currentAisleCells ?? {}).sort(([a], [b]) => a.localeCompare(b));
+
+  return (
+    nextEntries.length === currentEntries.length &&
+    nextEntries.every(([key, role], index) => key === currentEntries[index][0] && role === currentEntries[index][1])
+  );
+}
+
 function cellKeySetMatch(nextCells, currentCells) {
   const nextKeys = Object.keys(nextCells ?? {}).sort();
   const currentKeys = Object.keys(currentCells ?? {}).sort();
 
   return nextKeys.length === currentKeys.length && nextKeys.every((key, index) => key === currentKeys[index]);
+}
+
+function normalizeAisleRole(value) {
+  if (value === "start" || value === "middle" || value === "end" || value === "single") {
+    return value;
+  }
+
+  return value === true ? "middle" : null;
 }
 
 function lockedCellContentsMatch(nextCells, currentCells, lockedCells) {

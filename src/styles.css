@@ -817,15 +817,17 @@ select:disabled {
 .cell.aisle::before {
   content: "";
   position: absolute;
-  top: -1px;
-  bottom: -1px;
+  top: -6px;
+  bottom: -6px;
   left: 50%;
   width: 6px;
   background: #ffc400;
   transform: translateX(-50%);
 }
 
-.cell.aisle::after {
+.cell.aisle-start::after,
+.cell.aisle-end::after,
+.cell.aisle-single::after {
   content: "";
   position: absolute;
   top: calc(50% - 3px);

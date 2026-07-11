@@ -42,7 +42,16 @@ import {
   saveLayout,
   updateUser,
 } from "./api";
-import { AuditEntry, AuthUser, SaveAudit, StockDraft, StockItem, WarehouseLayout, WarehouseUser } from "./types";
+import {
+  AisleCellRole,
+  AuditEntry,
+  AuthUser,
+  SaveAudit,
+  StockDraft,
+  StockItem,
+  WarehouseLayout,
+  WarehouseUser,
+} from "./types";
 
 type BarcodeDetectorLike = {
   detect(source: ImageBitmapSource): Promise<Array<{ rawValue: string }>>;
@@ -186,9 +195,35 @@ function normalizeLayout(value: unknown): WarehouseLayout | null {
     cols: clamp(Math.round(layout.cols), MIN_COLS, MAX_COLS),
     cells: layout.cells,
     lockedCells: layout.lockedCells && typeof layout.lockedCells === "object" ? layout.lockedCells : {},
-    aisleCells: layout.aisleCells && typeof layout.aisleCells === "object" ? layout.aisleCells : {},
+    aisleCells: normalizeAisleCells(layout.aisleCells),
     stocks: layout.stocks,
   };
+}
+
+function normalizeAisleCells(value: unknown): Record<string, AisleCellRole> {
+  if (!value || typeof value !== "object") {
+    return {};
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, role]) => {
+      if (role === "start" || role === "middle" || role === "end" || role === "single") {
+        return [[key, role]];
+      }
+
+      return role === true ? [[key, "middle" as AisleCellRole]] : [];
+    }),
+  );
+}
+
+function createAisleSelection(keys: string[]) {
+  const roles: Record<string, AisleCellRole> = {};
+
+  keys.forEach((key, index) => {
+    roles[key] = keys.length === 1 ? "single" : index === 0 ? "start" : index === keys.length - 1 ? "end" : "middle";
+  });
+
+  return roles;
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -335,12 +370,14 @@ function App() {
     for (let row = 1; row <= layout.rows; row += 1) {
       for (let col = 1; col <= layout.cols; col += 1) {
         const key = cellKey(row, col);
-        const aisle = Boolean(layout.aisleCells[key]);
+        const aisleRole = layout.aisleCells[key];
+        const aisle = Boolean(aisleRole);
         next.push({
           key,
           row,
           col,
           aisle,
+          aisleRole,
           locked: Boolean(layout.lockedCells[key]),
           stock: aisle ? undefined : stockById.get(layout.cells[key]),
         });
@@ -698,7 +735,7 @@ function App() {
       (current) => {
         const cells: Record<string, string> = {};
         const lockedCells: Record<string, true> = {};
-        const aisleCells: Record<string, true> = {};
+        const aisleCells: Record<string, AisleCellRole> = {};
 
         Object.entries(current.cells).forEach(([key, stockId]) => {
           const { row, col } = parseCellKey(key);
@@ -717,7 +754,7 @@ function App() {
         Object.entries(current.aisleCells).forEach(([key, aisle]) => {
           const { row, col } = parseCellKey(key);
           if (aisle && row <= rows && col <= cols) {
-            aisleCells[key] = true;
+            aisleCells[key] = aisle;
             delete cells[key];
             delete lockedCells[key];
           }
@@ -1140,9 +1177,10 @@ function App() {
         const cells = { ...current.cells };
         const lockedCells = { ...current.lockedCells };
         const aisleCells = { ...current.aisleCells };
+        const nextAisleRoles = createAisleSelection(selectedCells);
 
-        selectedCells.forEach((key) => {
-          aisleCells[key] = true;
+        Object.entries(nextAisleRoles).forEach(([key, role]) => {
+          aisleCells[key] = role;
           delete cells[key];
           delete lockedCells[key];
         });
@@ -1349,8 +1387,11 @@ function App() {
 
         context.fillStyle = "#ffc400";
         context.fillRect(x + cellSize / 2 - stripeWidth / 2, y, stripeWidth, cellSize);
-        context.fillStyle = "#050505";
-        context.fillRect(x + cellSize / 2 - blockWidth / 2, y + cellSize / 2 - blockHeight / 2, blockWidth, blockHeight);
+
+        if (cell.aisleRole !== "middle") {
+          context.fillStyle = "#050505";
+          context.fillRect(x + cellSize / 2 - blockWidth / 2, y + cellSize / 2 - blockHeight / 2, blockWidth, blockHeight);
+        }
       }
 
       if (cell.locked && !cell.aisle) {
@@ -2094,7 +2135,9 @@ function App() {
                     key={cell.key}
                     type="button"
                     data-cell-key={cell.key}
-                    className={`cell ${selected ? "selected" : ""} ${cell.aisle ? "aisle" : ""} ${cell.locked ? "locked" : ""} ${
+                    className={`cell ${selected ? "selected" : ""} ${cell.aisle ? `aisle aisle-${cell.aisleRole}` : ""} ${
+                      cell.locked ? "locked" : ""
+                    } ${
                       cell.stock ? "filled" : ""
                     } ${
                       matchesSearch ? "search-match" : ""
