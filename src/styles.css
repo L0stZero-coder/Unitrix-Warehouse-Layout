@@ -305,9 +305,10 @@ select:disabled {
 
 .workspace {
   display: grid;
-  grid-template-columns: 320px minmax(420px, 1fr) 300px;
+  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr) minmax(320px, 360px);
   gap: 16px;
   align-items: start;
+  overflow: visible;
   padding: 16px;
 }
 
@@ -373,8 +374,15 @@ select:disabled {
 
 .control-panel,
 .right-panel {
+  position: sticky;
+  top: 16px;
+  z-index: 2;
   display: grid;
   gap: 14px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 2px;
 }
 
 .panel-block,
@@ -516,6 +524,14 @@ select:disabled {
 
 .quick-panel .panel-heading {
   margin-bottom: 0;
+}
+
+.right-panel .scan-row {
+  grid-template-columns: 1fr 1fr;
+}
+
+.right-panel .scan-row .field {
+  grid-column: 1 / -1;
 }
 
 .scan-row {
@@ -725,6 +741,9 @@ select:disabled {
 }
 
 .map-area {
+  position: relative;
+  z-index: 1;
+  max-width: 100%;
   overflow: hidden;
 }
 
@@ -774,6 +793,8 @@ select:disabled {
 }
 
 .grid-scroll {
+  width: 100%;
+  max-width: 100%;
   overflow: auto;
   padding: 14px;
   overscroll-behavior: contain;
@@ -942,15 +963,12 @@ select:disabled {
 }
 
 .legend-panel {
-  max-height: calc(62vh - 70px);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .legend-list {
   display: grid;
   gap: 10px;
-  max-height: calc(62vh - 124px);
-  overflow: auto;
   padding-right: 4px;
 }
 
@@ -1031,15 +1049,12 @@ select:disabled {
 }
 
 .history-panel {
-  max-height: calc(38vh - 50px);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .history-list {
   display: grid;
   gap: 8px;
-  max-height: calc(38vh - 104px);
-  overflow: auto;
   padding-right: 4px;
 }
 
@@ -1113,6 +1128,14 @@ select:disabled {
 @media (max-width: 1200px) {
   .workspace {
     grid-template-columns: 300px minmax(360px, 1fr);
+  }
+
+  .control-panel,
+  .right-panel {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    overscroll-behavior: auto;
   }
 
   .right-panel {

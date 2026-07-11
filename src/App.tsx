@@ -2339,109 +2339,6 @@ function App() {
             </div>
           </section>
 
-          <section className="panel-block quick-panel">
-            <div className="panel-heading">
-              <ScanLine size={18} aria-hidden="true" />
-              <h2>Quick Stock</h2>
-              {movingStock && <span className="count-pill">Move</span>}
-            </div>
-
-            <form className="scan-row" onSubmit={handleScanSubmit}>
-              <label className="field">
-                <span>Scan or search</span>
-                <input
-                  value={scanTerm}
-                  onChange={(event) => setScanTerm(event.target.value)}
-                  placeholder="SKU, barcode, stock, or cell"
-                  enterKeyHint="search"
-                  inputMode="search"
-                  autoCapitalize="characters"
-                />
-              </label>
-              <button type="submit" className="primary-button">
-                <Search size={17} aria-hidden="true" />
-                Find
-              </button>
-              <button type="button" className="secondary-button" onClick={() => scanImageInputRef.current?.click()}>
-                <ScanLine size={17} aria-hidden="true" />
-                Camera
-              </button>
-              <input
-                ref={scanImageInputRef}
-                className="hidden-input"
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleScanImage}
-              />
-            </form>
-
-            {quickMessage && <p className="notice">{quickMessage}</p>}
-
-            {movingStock && (
-              <div className="move-panel">
-                <div>
-                  <strong>{movingStock.name}</strong>
-                  <span>{selectedUnlockedCells.length} destination cell{selectedUnlockedCells.length === 1 ? "" : "s"}</span>
-                </div>
-                <div className="button-row compact-actions">
-                  <button type="button" className="primary-button" onClick={moveStockToSelection}>
-                    <ArrowRightLeft size={17} aria-hidden="true" />
-                    Move here
-                  </button>
-                  <button type="button" className="secondary-button" onClick={() => setMovingStockId(null)}>
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {activeStock && (
-              <div className="quick-update">
-                <div>
-                  <strong>{activeStock.name}</strong>
-                  <span>{stockLocations.get(activeStock.id)?.join(", ") || "Unmapped"}</span>
-                </div>
-                <div className="field-row quick-update-row">
-                  <label className="field">
-                    <span>Qty</span>
-                    <input value={draft.quantity} onChange={(event) => setDraft({ ...draft, quantity: event.target.value })} />
-                  </label>
-                  <button type="button" className="secondary-button" onClick={saveStockDetails}>
-                    <Check size={17} aria-hidden="true" />
-                    Update
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="quick-results">
-              {quickResults.map((stock) => {
-                const count = stockCounts.get(stock.id) ?? 0;
-
-                return (
-                  <article className="quick-result" key={stock.id}>
-                    <span className="legend-swatch" style={{ backgroundColor: stock.color }} />
-                    <button type="button" className="quick-result-main" onClick={() => chooseStock(stock.id)}>
-                      <strong>{stock.name}</strong>
-                      <small>
-                        {stock.sku || "No SKU"} | {count} cells
-                      </small>
-                    </button>
-                    <div className="quick-result-actions">
-                      <button type="button" className="icon-button" onClick={() => chooseStock(stock.id)} title="Select stock" aria-label={`Select ${stock.name}`}>
-                        <LocateFixed size={16} aria-hidden="true" />
-                      </button>
-                      <button type="button" className="icon-button" onClick={() => startMoveStock(stock.id)} title="Move stock" aria-label={`Move ${stock.name}`}>
-                        <ArrowRightLeft size={16} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          </section>
-
           <section className="panel-block">
             <div className="panel-heading">
               <Boxes size={18} aria-hidden="true" />
@@ -2725,6 +2622,109 @@ function App() {
         </section>
 
         <aside className="right-panel">
+          <section className="panel-block quick-panel">
+            <div className="panel-heading">
+              <ScanLine size={18} aria-hidden="true" />
+              <h2>Quick Stock</h2>
+              {movingStock && <span className="count-pill">Move</span>}
+            </div>
+
+            <form className="scan-row" onSubmit={handleScanSubmit}>
+              <label className="field">
+                <span>Scan or search</span>
+                <input
+                  value={scanTerm}
+                  onChange={(event) => setScanTerm(event.target.value)}
+                  placeholder="SKU, barcode, stock, or cell"
+                  enterKeyHint="search"
+                  inputMode="search"
+                  autoCapitalize="characters"
+                />
+              </label>
+              <button type="submit" className="primary-button">
+                <Search size={17} aria-hidden="true" />
+                Find
+              </button>
+              <button type="button" className="secondary-button" onClick={() => scanImageInputRef.current?.click()}>
+                <ScanLine size={17} aria-hidden="true" />
+                Camera
+              </button>
+              <input
+                ref={scanImageInputRef}
+                className="hidden-input"
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleScanImage}
+              />
+            </form>
+
+            {quickMessage && <p className="notice">{quickMessage}</p>}
+
+            {movingStock && (
+              <div className="move-panel">
+                <div>
+                  <strong>{movingStock.name}</strong>
+                  <span>{selectedUnlockedCells.length} destination cell{selectedUnlockedCells.length === 1 ? "" : "s"}</span>
+                </div>
+                <div className="button-row compact-actions">
+                  <button type="button" className="primary-button" onClick={moveStockToSelection}>
+                    <ArrowRightLeft size={17} aria-hidden="true" />
+                    Move here
+                  </button>
+                  <button type="button" className="secondary-button" onClick={() => setMovingStockId(null)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeStock && (
+              <div className="quick-update">
+                <div>
+                  <strong>{activeStock.name}</strong>
+                  <span>{stockLocations.get(activeStock.id)?.join(", ") || "Unmapped"}</span>
+                </div>
+                <div className="field-row quick-update-row">
+                  <label className="field">
+                    <span>Qty</span>
+                    <input value={draft.quantity} onChange={(event) => setDraft({ ...draft, quantity: event.target.value })} />
+                  </label>
+                  <button type="button" className="secondary-button" onClick={saveStockDetails}>
+                    <Check size={17} aria-hidden="true" />
+                    Update
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="quick-results">
+              {quickResults.map((stock) => {
+                const count = stockCounts.get(stock.id) ?? 0;
+
+                return (
+                  <article className="quick-result" key={stock.id}>
+                    <span className="legend-swatch" style={{ backgroundColor: stock.color }} />
+                    <button type="button" className="quick-result-main" onClick={() => chooseStock(stock.id)}>
+                      <strong>{stock.name}</strong>
+                      <small>
+                        {stock.sku || "No SKU"} | {count} cells
+                      </small>
+                    </button>
+                    <div className="quick-result-actions">
+                      <button type="button" className="icon-button" onClick={() => chooseStock(stock.id)} title="Select stock" aria-label={`Select ${stock.name}`}>
+                        <LocateFixed size={16} aria-hidden="true" />
+                      </button>
+                      <button type="button" className="icon-button" onClick={() => startMoveStock(stock.id)} title="Move stock" aria-label={`Move ${stock.name}`}>
+                        <ArrowRightLeft size={16} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
           <section className="legend-panel">
             <div className="panel-heading">
               <Palette size={18} aria-hidden="true" />
