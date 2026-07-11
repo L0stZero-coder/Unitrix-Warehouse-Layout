@@ -783,7 +783,7 @@ select:disabled {
 
 .warehouse-grid {
   display: grid;
-  gap: 4px;
+  gap: 0;
   min-width: max-content;
   user-select: none;
 }
@@ -814,7 +814,7 @@ select:disabled {
   color: #83918b;
   background: #f9fbfa;
   border: 1px solid #d8dfda;
-  border-radius: 4px;
+  border-radius: 0;
   outline: 0;
   overflow: hidden;
 }
@@ -1203,7 +1203,7 @@ select:disabled {
   }
 
   .warehouse-grid {
-    gap: 5px;
+    gap: 0;
   }
 
   .cell {
