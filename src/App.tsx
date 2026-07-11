@@ -2,6 +2,8 @@ import {
   ArrowRightLeft,
   Boxes,
   Check,
+  ClipboardCopy,
+  ClipboardPaste,
   Clock,
   Database,
   Download,
@@ -60,6 +62,18 @@ type BarcodeDetectorLike = {
 
 type BarcodeDetectorWindow = Window & {
   BarcodeDetector?: new (options?: { formats?: string[] }) => BarcodeDetectorLike;
+};
+
+type CopiedCell = {
+  rowOffset: number;
+  colOffset: number;
+  stockId: string | null;
+};
+
+type CopiedCells = {
+  cells: CopiedCell[];
+  width: number;
+  height: number;
 };
 
 const MIN_ROWS = 1;
@@ -170,6 +184,23 @@ function getSelectionRectangle(startKey: string, endKey: string) {
   }
 
   return keys;
+}
+
+function getSelectionBounds(keys: string[]) {
+  if (keys.length === 0) {
+    return null;
+  }
+
+  const positions = keys.map(parseCellKey);
+  const rows = positions.map((position) => position.row);
+  const cols = positions.map((position) => position.col);
+
+  return {
+    minRow: Math.min(...rows),
+    maxRow: Math.max(...rows),
+    minCol: Math.min(...cols),
+    maxCol: Math.max(...cols),
+  };
 }
 
 function normalizeLayout(value: unknown): WarehouseLayout | null {
@@ -394,6 +425,7 @@ function App() {
   const [syncStatus, setSyncStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [syncError, setSyncError] = useState("");
   const [selectedCells, setSelectedCells] = useState<string[]>([]);
+  const [copiedCells, setCopiedCells] = useState<CopiedCells | null>(null);
   const [dragStart, setDragStart] = useState<string | null>(null);
   const [gridMode, setGridMode] = useState<"pan" | "select">(() =>
     window.matchMedia?.("(pointer: coarse)").matches ? "pan" : "select",
@@ -558,6 +590,7 @@ function App() {
   const totalCells = layout.rows * layout.cols;
   const canApplyGridSize =
     isAdmin && (gridSizeDraft.rows !== String(layout.rows) || gridSizeDraft.cols !== String(layout.cols));
+  const canPasteCopiedCells = Boolean(copiedCells && selectedCells.length > 0);
 
   useEffect(() => {
     async function restoreSession() {
@@ -1165,6 +1198,101 @@ function App() {
       setSyncStatus("error");
       setSyncError(getErrorMessage(error));
     }
+  }
+
+  function copySelectedCells() {
+    const bounds = getSelectionBounds(selectedCells);
+
+    if (!bounds) {
+      setSyncStatus("error");
+      setSyncError("Select cells before copying.");
+      return;
+    }
+
+    const cellsToCopy = selectedCells
+      .map((key) => {
+        const { row, col } = parseCellKey(key);
+
+        return {
+          rowOffset: row - bounds.minRow,
+          colOffset: col - bounds.minCol,
+          stockId: layout.cells[key] ?? null,
+        };
+      })
+      .sort((a, b) => a.rowOffset - b.rowOffset || a.colOffset - b.colOffset);
+
+    setCopiedCells({
+      cells: cellsToCopy,
+      width: bounds.maxCol - bounds.minCol + 1,
+      height: bounds.maxRow - bounds.minRow + 1,
+    });
+    setSyncError("");
+    setQuickMessage(`Copied ${cellsToCopy.length} cell${cellsToCopy.length === 1 ? "" : "s"}`);
+  }
+
+  function pasteCopiedCells() {
+    if (!copiedCells) {
+      setSyncStatus("error");
+      setSyncError("Copy cells before pasting.");
+      return;
+    }
+
+    const destinationBounds = getSelectionBounds(selectedCells);
+
+    if (!destinationBounds) {
+      setSyncStatus("error");
+      setSyncError("Select a destination cell before pasting.");
+      return;
+    }
+
+    const missingCopiedStock = copiedCells.cells.some((cell) => cell.stockId && !stockById.has(cell.stockId));
+
+    if (missingCopiedStock) {
+      setSyncStatus("error");
+      setSyncError("One of the copied stock items no longer exists.");
+      return;
+    }
+
+    const pasteTargets = copiedCells.cells.flatMap((copiedCell) => {
+      const row = destinationBounds.minRow + copiedCell.rowOffset;
+      const col = destinationBounds.minCol + copiedCell.colOffset;
+
+      if (row < 1 || row > layout.rows || col < 1 || col > layout.cols) {
+        return [];
+      }
+
+      return [{ key: cellKey(row, col), stockId: copiedCell.stockId }];
+    });
+    const editableTargets = pasteTargets.filter(({ key }) => !layout.aisleCells[key] && (isAdmin || !layout.lockedCells[key]));
+
+    if (editableTargets.length === 0) {
+      setSyncStatus("error");
+      setSyncError("Copied cells cannot be pasted into locked, aisle, or out-of-map cells.");
+      return;
+    }
+
+    updateSharedLayout(
+      (current) => {
+        const cells = { ...current.cells };
+        const stockIds = new Set(current.stocks.map((stock) => stock.id));
+
+        editableTargets.forEach(({ key, stockId }) => {
+          if (stockId && stockIds.has(stockId)) {
+            cells[key] = stockId;
+          } else {
+            delete cells[key];
+          }
+        });
+
+        return { ...current, cells };
+      },
+      {
+        action: "assign_stock",
+        summary: `${user?.name ?? "User"} pasted copied cells to ${formatCellSelection(editableTargets.map(({ key }) => key))}`,
+      },
+    );
+
+    setQuickMessage(`Pasted ${editableTargets.length} cell${editableTargets.length === 1 ? "" : "s"}`);
   }
 
   function moveStockToSelection() {
@@ -2203,6 +2331,23 @@ function App() {
                 Select column
               </button>
             </div>
+
+            <div className="button-row compact-actions">
+              <button type="button" className="secondary-button" onClick={copySelectedCells} disabled={selectedCells.length === 0}>
+                <ClipboardCopy size={17} aria-hidden="true" />
+                Copy cells
+              </button>
+              <button type="button" className="secondary-button" onClick={pasteCopiedCells} disabled={!canPasteCopiedCells}>
+                <ClipboardPaste size={17} aria-hidden="true" />
+                Paste cells
+              </button>
+            </div>
+
+            {copiedCells && (
+              <p className="notice">
+                Copied {copiedCells.cells.length} cell{copiedCells.cells.length === 1 ? "" : "s"} ({copiedCells.width} x {copiedCells.height})
+              </p>
+            )}
 
             {selectedAisleGroupId && (
               <button type="button" className="secondary-button full-width-button" onClick={() => selectAisleGroup(selectedAisleGroupId)}>
