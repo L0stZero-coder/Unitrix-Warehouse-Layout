@@ -32,6 +32,8 @@ import {
   Users,
   Wifi,
   WifiOff,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { CSSProperties, ChangeEvent, FormEvent, PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -454,8 +456,13 @@ function App() {
   const [quickMessage, setQuickMessage] = useState("");
   const [movingStockId, setMovingStockId] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState("");
+  const [visualZoom, setVisualZoom] = useState(0.5);
+  const [visualCanvasSize, setVisualCanvasSize] = useState({ width: 0, height: 0 });
   const importInputRef = useRef<HTMLInputElement>(null);
   const scanImageInputRef = useRef<HTMLInputElement>(null);
+  const visualMapCanvasRef = useRef<HTMLCanvasElement>(null);
+  const visualMapViewportRef = useRef<HTMLDivElement>(null);
+  const visualAutoFitRef = useRef(true);
   const pointerStartKeyRef = useRef<string | null>(null);
   const pointerMovedRef = useRef(false);
   const pointerTypeRef = useRef("");
@@ -463,7 +470,7 @@ function App() {
   const syncStatusRef = useRef(syncStatus);
 
   const isAdmin = user?.role === "admin";
-  const currentPage = isAdmin && path === "/staff" ? "staff" : "map";
+  const currentPage = path === "/map-image" || path === "/image-map" ? "image" : isAdmin && path === "/staff" ? "staff" : "map";
 
   const stockById = useMemo(() => {
     return new Map(layout.stocks.map((stock) => [stock.id, stock]));
@@ -661,6 +668,30 @@ function App() {
       void refreshUsers();
     }
   }, [currentPage, isAdmin]);
+
+  useEffect(() => {
+    if (currentPage === "image") {
+      visualAutoFitRef.current = true;
+    }
+  }, [currentPage]);
+
+  useEffect(() => {
+    if (currentPage !== "image" || !visualMapCanvasRef.current) {
+      return;
+    }
+
+    const size = drawWarehouseImage(visualMapCanvasRef.current);
+    setVisualCanvasSize(size);
+
+    if (visualAutoFitRef.current) {
+      window.requestAnimationFrame(() => {
+        const viewportWidth = visualMapViewportRef.current?.clientWidth ?? 0;
+        const nextZoom = viewportWidth > 0 ? clamp((viewportWidth - 32) / size.width, 0.12, 1) : 0.5;
+        setVisualZoom(Number(nextZoom.toFixed(2)));
+        visualAutoFitRef.current = false;
+      });
+    }
+  }, [cells, currentPage, filledCells, layout, stockCounts, totalAisleCells, totalLockedCells]);
 
   useEffect(() => {
     if (!user) {
@@ -1775,7 +1806,7 @@ function App() {
     );
   }
 
-  function exportGridImage() {
+  function drawWarehouseImage(canvas: HTMLCanvasElement, renderScale = Math.min(2, window.devicePixelRatio || 1)) {
     const cellSize = layout.rows > 60 || layout.cols > 60 ? 22 : layout.rows > 36 || layout.cols > 36 ? 28 : 38;
     const headerHeight = 74;
     const rowHeaderWidth = 46;
@@ -1787,17 +1818,15 @@ function App() {
     const padding = 24;
     const width = rowHeaderWidth + gridWidth + padding * 2;
     const height = headerHeight + columnHeaderHeight + gridHeight + legendHeight + padding;
-    const scale = Math.min(2, window.devicePixelRatio || 1);
-    const canvas = document.createElement("canvas");
     const context = canvas.getContext("2d");
 
     if (!context) {
-      return;
+      return { width, height };
     }
 
-    canvas.width = Math.ceil(width * scale);
-    canvas.height = Math.ceil(height * scale);
-    context.scale(scale, scale);
+    canvas.width = Math.ceil(width * renderScale);
+    canvas.height = Math.ceil(height * renderScale);
+    context.scale(renderScale, renderScale);
     context.fillStyle = "#f4f7f5";
     context.fillRect(0, 0, width, height);
 
@@ -1896,6 +1925,32 @@ function App() {
       context.font = "700 11px Inter, Arial, sans-serif";
       context.fillText(`${stock.sku || stock.name} (${stockCounts.get(stock.id) ?? 0})`, x + 24, y + 1);
     });
+
+    return { width, height };
+  }
+
+  function setVisualMapZoom(nextZoom: number) {
+    visualAutoFitRef.current = false;
+    setVisualZoom(Number(clamp(nextZoom, 0.12, 3).toFixed(2)));
+  }
+
+  function fitVisualMapToWidth() {
+    if (!visualCanvasSize.width) {
+      return;
+    }
+
+    const viewportWidth = visualMapViewportRef.current?.clientWidth ?? 0;
+
+    if (!viewportWidth) {
+      return;
+    }
+
+    setVisualMapZoom((viewportWidth - 32) / visualCanvasSize.width);
+  }
+
+  function exportGridImage() {
+    const canvas = document.createElement("canvas");
+    drawWarehouseImage(canvas);
 
     canvas.toBlob((blob) => {
       if (blob) {
@@ -2056,8 +2111,8 @@ function App() {
           </label>
         ) : (
           <div className="page-context">
-            <Users size={18} aria-hidden="true" />
-            <span>Staff and roles</span>
+            {currentPage === "staff" ? <Users size={18} aria-hidden="true" /> : <ImageDown size={18} aria-hidden="true" />}
+            <span>{currentPage === "staff" ? "Staff and roles" : "Visual map"}</span>
           </div>
         )}
 
@@ -2070,14 +2125,30 @@ function App() {
             <ShieldCheck size={15} aria-hidden="true" />
             {user.name} ({user.role})
           </span>
-          {isAdmin && (
+          {currentPage !== "map" && (
             <button
               type="button"
               className="ghost-button"
-              onClick={() => navigate(currentPage === "staff" ? "/" : "/staff")}
+              onClick={() => navigate("/")}
             >
-              {currentPage === "staff" ? <MapPinned size={17} aria-hidden="true" /> : <Users size={17} aria-hidden="true" />}
-              {currentPage === "staff" ? "Map" : "Staff"}
+              <MapPinned size={17} aria-hidden="true" />
+              Map
+            </button>
+          )}
+          {currentPage !== "image" && (
+            <button type="button" className="ghost-button" onClick={() => navigate("/map-image")}>
+              <ImageDown size={17} aria-hidden="true" />
+              Visual Map
+            </button>
+          )}
+          {isAdmin && currentPage !== "staff" && (
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={() => navigate("/staff")}
+            >
+              <Users size={17} aria-hidden="true" />
+              Staff
             </button>
           )}
           {isAdmin && currentPage === "map" && (
@@ -2260,6 +2331,45 @@ function App() {
               </button>
             </form>
           </aside>
+        </section>
+      ) : currentPage === "image" ? (
+        <section className="visual-map-page">
+          <section className="visual-map-toolbar panel-block">
+            <div className="panel-heading">
+              <ImageDown size={18} aria-hidden="true" />
+              <h2>Visual Map</h2>
+              <span className="count-pill">{Math.round(visualZoom * 100)}%</span>
+            </div>
+
+            <div className="visual-map-actions">
+              <button type="button" className="secondary-button" onClick={() => setVisualMapZoom(visualZoom - 0.15)}>
+                <ZoomOut size={17} aria-hidden="true" />
+                Zoom out
+              </button>
+              <button type="button" className="secondary-button" onClick={fitVisualMapToWidth}>
+                Fit width
+              </button>
+              <button type="button" className="secondary-button" onClick={() => setVisualMapZoom(visualZoom + 0.15)}>
+                <ZoomIn size={17} aria-hidden="true" />
+                Zoom in
+              </button>
+              <button type="button" className="primary-button" onClick={exportGridImage}>
+                <ImageDown size={17} aria-hidden="true" />
+                PNG
+              </button>
+            </div>
+          </section>
+
+          <section className="visual-map-viewer" aria-label="Zoomable warehouse map image" ref={visualMapViewportRef}>
+            <canvas
+              ref={visualMapCanvasRef}
+              className="visual-map-canvas"
+              style={{
+                width: visualCanvasSize.width ? `${visualCanvasSize.width * visualZoom}px` : undefined,
+                height: visualCanvasSize.height ? `${visualCanvasSize.height * visualZoom}px` : undefined,
+              }}
+            />
+          </section>
         </section>
       ) : (
       <section className="workspace">
