@@ -17,9 +17,10 @@ const SESSION_COOKIE = "unitrix_session";
 const SESSION_DAYS = 7;
 const DEFAULT_LAYOUT_ID = "default";
 const MIN_ROWS = 1;
-const MAX_ROWS = 100;
+const MAX_ROWS = 1000;
 const MIN_COLS = 1;
-const MAX_COLS = 100;
+const MAX_COLS = 250;
+const MAX_GRID_CELLS = 50000;
 const DEFAULT_AISLE_COLOR = "#ffc400";
 const CELL_ACTIVITY_ACTIONS = new Set(["assign_stock", "update_stock", "clear_cells", "delete_stock"]);
 const baseLayoutBlueprint = JSON.parse(fs.readFileSync(path.join(projectRoot, "src", "hestonLayout.json"), "utf8"));
@@ -533,6 +534,10 @@ function normalizeLayout(value) {
     return null;
   }
 
+  if (!isGridSizeAllowed(rows, cols)) {
+    return null;
+  }
+
   if (value.baseLayoutId !== baseLayoutBlueprint.baseLayoutId || !value.baseCells) {
     return createDefaultLayout();
   }
@@ -898,4 +903,8 @@ function sanitizeAction(value) {
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+function isGridSizeAllowed(rows, cols) {
+  return rows * cols <= MAX_GRID_CELLS;
 }

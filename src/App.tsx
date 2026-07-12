@@ -87,9 +87,10 @@ type CopiedCells = {
 type SelectionMergeMode = "replace" | "add" | "toggle";
 
 const MIN_ROWS = 1;
-const MAX_ROWS = 100;
+const MAX_ROWS = 1000;
 const MIN_COLS = 1;
-const MAX_COLS = 100;
+const MAX_COLS = 250;
+const MAX_GRID_CELLS = 50000;
 const UNDO_LIMIT = 25;
 const defaultAisleColor = "#ffc400";
 const defaultBaseCell: BaseCell = { type: "storage", label: "" };
@@ -557,6 +558,10 @@ function aisleGroupKeys(cells: Record<string, AisleCell>, groupId: string) {
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value));
+}
+
+function isGridSizeAllowed(rows: number, cols: number) {
+  return rows * cols <= MAX_GRID_CELLS;
 }
 
 function readableTextColor(hex: string) {
@@ -1339,6 +1344,12 @@ function App() {
     const rows = clamp(nextRows, MIN_ROWS, MAX_ROWS);
     const cols = clamp(nextCols, MIN_COLS, MAX_COLS);
 
+    if (!isGridSizeAllowed(rows, cols)) {
+      setSyncStatus("error");
+      setSyncError(`This map would have ${rows * cols} cells. Keep the map under ${MAX_GRID_CELLS.toLocaleString()} cells.`);
+      return;
+    }
+
     updateSharedLayout(
       (current) => {
         const cells: Record<string, string> = {};
@@ -1419,6 +1430,12 @@ function App() {
     const nextCols = insertingRow ? layout.cols : layout.cols + 1;
     const safeIndex = clamp(insertIndex, 1, currentSize + 1);
 
+    if (!isGridSizeAllowed(nextRows, nextCols)) {
+      setSyncStatus("error");
+      setSyncError(`This map would go over ${MAX_GRID_CELLS.toLocaleString()} cells.`);
+      return;
+    }
+
     updateSharedLayout(
       (current) => {
         const rows = insertingRow ? current.rows + 1 : current.rows;
@@ -1457,7 +1474,13 @@ function App() {
 
     if (rows === null || cols === null) {
       setSyncStatus("error");
-      setSyncError("Enter rows and columns between 1 and 100 before applying.");
+      setSyncError(`Enter rows from 1 to ${MAX_ROWS} and columns from 1 to ${MAX_COLS} before applying.`);
+      return;
+    }
+
+    if (!isGridSizeAllowed(rows, cols)) {
+      setSyncStatus("error");
+      setSyncError(`This map would have ${rows * cols} cells. Keep the map under ${MAX_GRID_CELLS.toLocaleString()} cells.`);
       return;
     }
 

@@ -28,6 +28,7 @@ Admins can resize/reset/import layouts, edit the Heston base layout, lock protec
 ## Features
 
 - Excel-style warehouse grid with row/column headers, drag selection, selected-cell drag move, and admin row/column insertion
+- Rows can extend beyond 100, with a total map safety limit to keep the app responsive
 - Mobile tap-to-add/remove selection and quick row/column selection
 - Undo the last map/layout edit from the current session
 - Zoomable `/map-image` page for viewing the whole warehouse as a visual canvas on mobile or PC
