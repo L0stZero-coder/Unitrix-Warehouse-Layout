@@ -267,6 +267,38 @@ function getSelectionBounds(keys: string[]) {
   };
 }
 
+function shiftKeyForInsert(key: string, axis: "row" | "col", index: number) {
+  const { row, col } = parseCellKey(key);
+
+  if (axis === "row") {
+    return cellKey(row >= index ? row + 1 : row, col);
+  }
+
+  return cellKey(row, col >= index ? col + 1 : col);
+}
+
+function shiftRecordForInsert<T>(
+  source: Record<string, T>,
+  axis: "row" | "col",
+  index: number,
+  rows: number,
+  cols: number,
+  cloneValue: (value: T) => T = (value) => value,
+) {
+  const result: Record<string, T> = {};
+
+  Object.entries(source).forEach(([key, value]) => {
+    const nextKey = shiftKeyForInsert(key, axis, index);
+    const { row, col } = parseCellKey(nextKey);
+
+    if (row >= 1 && row <= rows && col >= 1 && col <= cols) {
+      result[nextKey] = cloneValue(value);
+    }
+  });
+
+  return result;
+}
+
 function expandBaseLayoutBlueprint(blueprint: BaseLayoutBlueprint) {
   const baseCells: Record<string, BaseCell> = {};
   const lockedCells: Record<string, true> = {};
@@ -649,6 +681,7 @@ function App() {
   const [copiedCells, setCopiedCells] = useState<CopiedCells | null>(null);
   const [undoStack, setUndoStack] = useState<WarehouseLayout[]>([]);
   const [dragStart, setDragStart] = useState<string | null>(null);
+  const [dragMoveTarget, setDragMoveTarget] = useState<string | null>(null);
   const [gridMode, setGridMode] = useState<"pan" | "select">(() =>
     window.matchMedia?.("(pointer: coarse)").matches ? "pan" : "select",
   );
@@ -674,6 +707,8 @@ function App() {
   const pointerStartKeyRef = useRef<string | null>(null);
   const pointerMovedRef = useRef(false);
   const pointerTypeRef = useRef("");
+  const dragActionRef = useRef<"select" | "move" | "">("");
+  const dragMoveTargetRef = useRef<string | null>(null);
   const saveSequence = useRef(0);
   const syncStatusRef = useRef(syncStatus);
 
@@ -687,6 +722,8 @@ function App() {
   const lockedSet = useMemo(() => new Set(Object.keys(layout.lockedCells)), [layout.lockedCells]);
   const aisleSet = useMemo(() => new Set(Object.keys(layout.aisleCells)), [layout.aisleCells]);
   const selectedSet = useMemo(() => new Set(selectedCells), [selectedCells]);
+  const selectedRows = useMemo(() => new Set(selectedCells.map((key) => parseCellKey(key).row)), [selectedCells]);
+  const selectedCols = useMemo(() => new Set(selectedCells.map((key) => parseCellKey(key).col)), [selectedCells]);
   const selectedUnlockedCells = useMemo(
     () =>
       selectedCells.filter((key) => {
@@ -947,8 +984,19 @@ function App() {
   useEffect(() => {
     function stopDragging() {
       const startKey = pointerStartKeyRef.current;
+      const moveTargetKey = dragMoveTargetRef.current;
 
-      if (startKey && pointerTypeRef.current === "touch" && !pointerMovedRef.current) {
+      if (
+        dragActionRef.current === "move" &&
+        startKey &&
+        moveTargetKey &&
+        moveTargetKey !== startKey &&
+        pointerMovedRef.current
+      ) {
+        moveSelectedCellsTo(moveTargetKey);
+      }
+
+      if (dragActionRef.current === "select" && startKey && pointerTypeRef.current === "touch" && !pointerMovedRef.current) {
         setSelectedCells((current) =>
           current.includes(startKey) ? current.filter((key) => key !== startKey) : [...current, startKey],
         );
@@ -957,6 +1005,9 @@ function App() {
       pointerStartKeyRef.current = null;
       pointerMovedRef.current = false;
       pointerTypeRef.current = "";
+      dragActionRef.current = "";
+      dragMoveTargetRef.current = null;
+      setDragMoveTarget(null);
       setDragStart(null);
     }
 
@@ -967,7 +1018,7 @@ function App() {
       window.removeEventListener("pointerup", stopDragging);
       window.removeEventListener("pointercancel", stopDragging);
     };
-  }, []);
+  }, [isAdmin, layout, selectedCells, selectedUnlockedCells, user]);
 
   useEffect(() => {
     if (selectedCells.length === 0) {
@@ -1310,6 +1361,61 @@ function App() {
     );
   }
 
+  function insertGridLine(axis: "row" | "col", placement: "before" | "after") {
+    if (!isAdmin) {
+      return;
+    }
+
+    const bounds = getSelectionBounds(selectedCells);
+    const insertingRow = axis === "row";
+    const currentSize = insertingRow ? layout.rows : layout.cols;
+    const maxSize = insertingRow ? MAX_ROWS : MAX_COLS;
+
+    if (currentSize >= maxSize) {
+      setSyncStatus("error");
+      setSyncError(`The map is already at the ${maxSize} ${insertingRow ? "row" : "column"} limit.`);
+      return;
+    }
+
+    const insertIndex = bounds
+      ? placement === "before"
+        ? insertingRow
+          ? bounds.minRow
+          : bounds.minCol
+        : (insertingRow ? bounds.maxRow : bounds.maxCol) + 1
+      : currentSize + 1;
+    const nextRows = insertingRow ? layout.rows + 1 : layout.rows;
+    const nextCols = insertingRow ? layout.cols : layout.cols + 1;
+    const safeIndex = clamp(insertIndex, 1, currentSize + 1);
+
+    updateSharedLayout(
+      (current) => {
+        const rows = insertingRow ? current.rows + 1 : current.rows;
+        const cols = insertingRow ? current.cols : current.cols + 1;
+
+        return {
+          ...current,
+          rows,
+          cols,
+          baseCells: shiftRecordForInsert(current.baseCells, axis, safeIndex, rows, cols, (baseCell) => ({ ...baseCell })),
+          cells: shiftRecordForInsert(current.cells, axis, safeIndex, rows, cols),
+          lockedCells: shiftRecordForInsert(current.lockedCells, axis, safeIndex, rows, cols),
+          aisleCells: shiftRecordForInsert(current.aisleCells, axis, safeIndex, rows, cols, (aisle) => ({ ...aisle })),
+        };
+      },
+      {
+        action: "resize_map",
+        summary: `${user?.name ?? "Admin"} inserted ${insertingRow ? "row" : "column"} ${safeIndex}`,
+      },
+    );
+
+    const insertedKeys = insertingRow
+      ? Array.from({ length: nextCols }, (_, index) => cellKey(safeIndex, index + 1))
+      : Array.from({ length: nextRows }, (_, index) => cellKey(index + 1, safeIndex));
+
+    setSelectedCells(insertedKeys);
+  }
+
   function applyGridSize() {
     if (!isAdmin) {
       return;
@@ -1344,6 +1450,15 @@ function App() {
     pointerStartKeyRef.current = key;
     pointerMovedRef.current = false;
     pointerTypeRef.current = event.pointerType;
+
+    if (event.pointerType !== "touch" && selectedCells.includes(key) && selectedCells.length > 0) {
+      dragActionRef.current = "move";
+      dragMoveTargetRef.current = key;
+      setDragMoveTarget(key);
+      return;
+    }
+
+    dragActionRef.current = "select";
     setDragStart(key);
 
     if (event.pointerType !== "touch") {
@@ -1352,7 +1467,7 @@ function App() {
   }
 
   function handleCellPointerMove(event: PointerEvent<HTMLButtonElement>) {
-    if (gridMode !== "select" || !dragStart) {
+    if (gridMode !== "select" || !pointerStartKeyRef.current) {
       return;
     }
 
@@ -1363,12 +1478,21 @@ function App() {
       if (nextKey !== pointerStartKeyRef.current) {
         pointerMovedRef.current = true;
       }
-      setSelectedCells(getSelectionRectangle(dragStart, nextKey));
+
+      if (dragActionRef.current === "move") {
+        dragMoveTargetRef.current = nextKey;
+        setDragMoveTarget(nextKey);
+        return;
+      }
+
+      if (dragStart) {
+        setSelectedCells(getSelectionRectangle(dragStart, nextKey));
+      }
     }
   }
 
   function handleCellPointerEnter(key: string) {
-    if (gridMode !== "select" || !dragStart) {
+    if (gridMode !== "select" || !dragStart || dragActionRef.current !== "select") {
       return;
     }
 
@@ -1402,6 +1526,20 @@ function App() {
     setGridMode("select");
     setSelectedCells([key]);
     scrollCellIntoView(key);
+  }
+
+  function selectRow(row: number) {
+    const keys = Array.from({ length: layout.cols }, (_, index) => cellKey(row, index + 1));
+    setGridMode("select");
+    setSelectedCells(keys);
+    scrollCellIntoView(keys[0]);
+  }
+
+  function selectColumn(col: number) {
+    const keys = Array.from({ length: layout.rows }, (_, index) => cellKey(index + 1, col));
+    setGridMode("select");
+    setSelectedCells(keys);
+    scrollCellIntoView(keys[0]);
   }
 
   function selectSelectedRows() {
@@ -1753,6 +1891,149 @@ function App() {
     );
 
     setQuickMessage(`Pasted ${editableTargets.length} cell${editableTargets.length === 1 ? "" : "s"}`);
+  }
+
+  function moveSelectedCellsTo(destinationKey: string) {
+    const bounds = getSelectionBounds(selectedCells);
+
+    if (!bounds) {
+      return;
+    }
+
+    const destination = parseCellKey(destinationKey);
+    const targets = selectedCells.map((sourceKey) => {
+      const source = parseCellKey(sourceKey);
+      return {
+        sourceKey,
+        targetKey: cellKey(destination.row + source.row - bounds.minRow, destination.col + source.col - bounds.minCol),
+      };
+    });
+    const outsideMap = targets.some(({ targetKey }) => {
+      const { row, col } = parseCellKey(targetKey);
+      return row < 1 || row > layout.rows || col < 1 || col > layout.cols;
+    });
+
+    if (outsideMap) {
+      setSyncStatus("error");
+      setSyncError("Dragged cells would land outside the map.");
+      return;
+    }
+
+    const unchanged = targets.every(({ sourceKey, targetKey }) => sourceKey === targetKey);
+
+    if (unchanged) {
+      return;
+    }
+
+    if (!isAdmin) {
+      const editableSourceSet = new Set(selectedUnlockedCells);
+      const editableTargets = targets.filter(({ sourceKey, targetKey }) => {
+        const targetBaseCell = getBaseCell(layout, targetKey);
+        return (
+          editableSourceSet.has(sourceKey) &&
+          !layout.aisleCells[targetKey] &&
+          isBaseCellStockAssignable(targetBaseCell) &&
+          !layout.lockedCells[targetKey]
+        );
+      });
+
+      if (editableTargets.length === 0) {
+        setSyncStatus("error");
+        setSyncError("Dragged cells cannot be moved into locked or structural cells.");
+        return;
+      }
+
+      updateSharedLayout(
+        (current) => {
+          const cells = { ...current.cells };
+          const snapshots = editableTargets.map(({ sourceKey, targetKey }) => ({
+            sourceKey,
+            targetKey,
+            stockId: cells[sourceKey] ?? null,
+          }));
+
+          snapshots.forEach(({ sourceKey }) => {
+            delete cells[sourceKey];
+          });
+          snapshots.forEach(({ targetKey, stockId }) => {
+            if (stockId) {
+              cells[targetKey] = stockId;
+            } else {
+              delete cells[targetKey];
+            }
+          });
+
+          return { ...current, cells };
+        },
+        {
+          action: "assign_stock",
+          summary: `${user?.name ?? "User"} moved ${formatCellSelection(editableTargets.map(({ sourceKey }) => sourceKey))} to ${formatCellSelection(editableTargets.map(({ targetKey }) => targetKey))}`,
+        },
+      );
+
+      setSelectedCells(editableTargets.map(({ targetKey }) => targetKey));
+      setQuickMessage(`Moved ${editableTargets.length} cell${editableTargets.length === 1 ? "" : "s"}`);
+      return;
+    }
+
+    updateSharedLayout(
+      (current) => {
+        const baseCells = { ...current.baseCells };
+        const cells = { ...current.cells };
+        const lockedCells = { ...current.lockedCells };
+        const aisleCells = { ...current.aisleCells };
+        const snapshots = targets.map(({ sourceKey, targetKey }) => ({
+          sourceKey,
+          targetKey,
+          baseCell: baseCells[sourceKey] ? { ...baseCells[sourceKey] } : null,
+          stockId: cells[sourceKey] ?? null,
+          locked: Boolean(lockedCells[sourceKey]),
+          aisle: aisleCells[sourceKey] ? { ...aisleCells[sourceKey] } : null,
+        }));
+
+        snapshots.forEach(({ sourceKey }) => {
+          delete baseCells[sourceKey];
+          delete cells[sourceKey];
+          delete lockedCells[sourceKey];
+          delete aisleCells[sourceKey];
+        });
+
+        snapshots.forEach(({ targetKey, baseCell, stockId, locked, aisle }) => {
+          if (baseCell) {
+            baseCells[targetKey] = baseCell;
+          } else {
+            delete baseCells[targetKey];
+          }
+
+          if (locked) {
+            lockedCells[targetKey] = true;
+          } else {
+            delete lockedCells[targetKey];
+          }
+
+          if (aisle) {
+            aisleCells[targetKey] = aisle;
+          } else {
+            delete aisleCells[targetKey];
+          }
+
+          if (stockId && isBaseCellStockAssignable(baseCell ?? getBaseCell({ ...current, baseCells }, targetKey))) {
+            cells[targetKey] = stockId;
+          } else {
+            delete cells[targetKey];
+          }
+        });
+
+        return { ...current, baseCells, cells, lockedCells, aisleCells };
+      },
+      {
+        action: "update_base_layout",
+        summary: `${user?.name ?? "Admin"} dragged ${formatCellSelection(selectedCells)} to ${formatCellSelection(targets.map(({ targetKey }) => targetKey))}`,
+      },
+    );
+
+    setSelectedCells(targets.map(({ targetKey }) => targetKey));
+    setQuickMessage(`Moved ${targets.length} cell${targets.length === 1 ? "" : "s"}`);
   }
 
   function moveStockToSelection() {
@@ -2823,6 +3104,31 @@ function App() {
               </button>
             </div>
 
+            {isAdmin && (
+              <div className="sheet-tools">
+                <div className="button-row compact-actions">
+                  <button type="button" className="secondary-button" onClick={() => insertGridLine("row", "before")}>
+                    <Grid3X3 size={17} aria-hidden="true" />
+                    Row above
+                  </button>
+                  <button type="button" className="secondary-button" onClick={() => insertGridLine("row", "after")}>
+                    <Grid3X3 size={17} aria-hidden="true" />
+                    Row below
+                  </button>
+                </div>
+                <div className="button-row compact-actions">
+                  <button type="button" className="secondary-button" onClick={() => insertGridLine("col", "before")}>
+                    <Grid3X3 size={17} aria-hidden="true" />
+                    Column left
+                  </button>
+                  <button type="button" className="secondary-button" onClick={() => insertGridLine("col", "after")}>
+                    <Grid3X3 size={17} aria-hidden="true" />
+                    Column right
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="button-row compact-actions">
               <button type="button" className="secondary-button" onClick={copySelectedCells} disabled={selectedCells.length === 0}>
                 <ClipboardCopy size={17} aria-hidden="true" />
@@ -3009,34 +3315,71 @@ function App() {
           </div>
 
           <div className="grid-scroll">
-            <div
-              className={`warehouse-grid ${gridMode === "select" ? "selecting" : "panning"}`}
-              style={{ gridTemplateColumns: `repeat(${layout.cols}, minmax(34px, 1fr))` }}
-            >
-              {cells.map((cell) => {
-                const selected = selectedSet.has(cell.key);
-                const searchActive = searchTerm.trim().length > 0;
-                const matchesSearch = cellSearchMatches.has(cell.key);
-                const dimmed = searchActive && !matchesSearch;
-                const textColor = cell.stock ? readableTextColor(cell.stock.color) : baseCellTextColor(cell.baseType);
-                const baseName = cell.baseLabel || baseCellOptions.find((option) => option.type === cell.baseType)?.label || "Storage";
-                const title = `${cellLabel(cell.row, cell.col)} | ${baseName}${
-                  cell.aisle ? ` | ${cell.aisleLabel || "Aisle"} ${cell.aisleDirection}` : ""
-                }${cell.locked ? " | Locked" : ""}${
-                  cell.stock ? ` | ${cell.stock.name} ${cell.stock.sku}` : ""
-                }`.trim();
-                const cellStyle = {
-                  backgroundColor: cell.aisle ? undefined : cell.stock?.color,
-                  color: cell.aisle ? undefined : textColor,
-                  "--aisle-color": cell.aisleColor,
-                } as CSSProperties;
+            <div className="warehouse-sheet">
+              <div className="sheet-corner" aria-hidden="true" />
+              <div className="column-headers" style={{ gridTemplateColumns: `repeat(${layout.cols}, var(--cell-size))` }}>
+                {Array.from({ length: layout.cols }, (_, index) => {
+                  const col = index + 1;
+                  return (
+                    <button
+                      key={col}
+                      type="button"
+                      className={`sheet-header ${selectedCols.has(col) ? "active" : ""}`}
+                      onClick={() => selectColumn(col)}
+                      title={`Select column ${columnName(col)}`}
+                    >
+                      {columnName(col)}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="row-headers" style={{ gridTemplateRows: `repeat(${layout.rows}, var(--cell-size))` }}>
+                {Array.from({ length: layout.rows }, (_, index) => {
+                  const row = index + 1;
+                  return (
+                    <button
+                      key={row}
+                      type="button"
+                      className={`sheet-header ${selectedRows.has(row) ? "active" : ""}`}
+                      onClick={() => selectRow(row)}
+                      title={`Select row ${row}`}
+                    >
+                      {row}
+                    </button>
+                  );
+                })}
+              </div>
+              <div
+                className={`warehouse-grid ${gridMode === "select" ? "selecting" : "panning"}`}
+                style={{ gridTemplateColumns: `repeat(${layout.cols}, var(--cell-size))` }}
+              >
+                {cells.map((cell) => {
+                  const selected = selectedSet.has(cell.key);
+                  const dragTarget = dragMoveTarget === cell.key;
+                  const searchActive = searchTerm.trim().length > 0;
+                  const matchesSearch = cellSearchMatches.has(cell.key);
+                  const dimmed = searchActive && !matchesSearch;
+                  const textColor = cell.stock ? readableTextColor(cell.stock.color) : baseCellTextColor(cell.baseType);
+                  const baseName = cell.baseLabel || baseCellOptions.find((option) => option.type === cell.baseType)?.label || "Storage";
+                  const title = `${cellLabel(cell.row, cell.col)} | ${baseName}${
+                    cell.aisle ? ` | ${cell.aisleLabel || "Aisle"} ${cell.aisleDirection}` : ""
+                  }${cell.locked ? " | Locked" : ""}${
+                    cell.stock ? ` | ${cell.stock.name} ${cell.stock.sku}` : ""
+                  }`.trim();
+                  const cellStyle = {
+                    backgroundColor: cell.aisle ? undefined : cell.stock?.color,
+                    color: cell.aisle ? undefined : textColor,
+                    "--aisle-color": cell.aisleColor,
+                  } as CSSProperties;
 
-                return (
+                  return (
                   <button
                     key={cell.key}
                     type="button"
                     data-cell-key={cell.key}
                     className={`cell base-${cell.baseType} ${!cell.baseAssignable ? "structural" : ""} ${selected ? "selected" : ""} ${
+                      dragTarget ? "drag-target" : ""
+                    } ${
                       cell.aisle ? `aisle aisle-${cell.aisleRole} aisle-${cell.aisleDirection}` : ""
                     } ${
                       cell.locked ? "locked" : ""
@@ -3062,8 +3405,9 @@ function App() {
                       <span className="aisle-label">{cell.aisleLabel}</span>
                     )}
                   </button>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           </div>
         </section>

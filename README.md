@@ -27,10 +27,11 @@ Admins can resize/reset/import layouts, edit the Heston base layout, lock protec
 
 ## Features
 
-- Drag-select warehouse grid cells, with mobile tap-to-add/remove selection and quick row/column selection
+- Excel-style warehouse grid with row/column headers, drag selection, selected-cell drag move, and admin row/column insertion
+- Mobile tap-to-add/remove selection and quick row/column selection
 - Undo the last map/layout edit from the current session
 - Zoomable `/map-image` page for viewing the whole warehouse as a visual canvas on mobile or PC
-- Heston base layout rebuilt from the warehouse plan, with one grid cell representing one box slot
+- Heston base layout rebuilt from the warehouse plan as a 100 x 35 grid, with one grid cell representing one box slot
 - Admin-only base layout editor for overhead storage, behind-aisle storage, aisles, pillars, unusable space, entrances/exits, corridors, and room sections
 - Copy and paste selected stock cells and admin-only base layout structure to another part of the grid
 - Structural cells are colour-coded to match the plan: orange aisles, black pillars, grey overhead storage, blue behind-aisle storage, yellow unusable space, green exits, and purple corridor
