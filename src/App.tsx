@@ -84,6 +84,8 @@ type CopiedCells = {
   height: number;
 };
 
+type SelectionMergeMode = "replace" | "add" | "toggle";
+
 const MIN_ROWS = 1;
 const MAX_ROWS = 100;
 const MIN_COLS = 1;
@@ -265,6 +267,29 @@ function getSelectionBounds(keys: string[]) {
     minCol: Math.min(...cols),
     maxCol: Math.max(...cols),
   };
+}
+
+function uniqueCellKeys(keys: string[]) {
+  return Array.from(new Set(keys));
+}
+
+function mergeCellSelection(current: string[], keys: string[], mode: SelectionMergeMode) {
+  if (mode === "replace") {
+    return uniqueCellKeys(keys);
+  }
+
+  const selected = new Set(current);
+
+  keys.forEach((key) => {
+    if (mode === "toggle" && selected.has(key)) {
+      selected.delete(key);
+      return;
+    }
+
+    selected.add(key);
+  });
+
+  return Array.from(selected);
 }
 
 function shiftKeyForInsert(key: string, axis: "row" | "col", index: number) {
@@ -709,6 +734,9 @@ function App() {
   const pointerTypeRef = useRef("");
   const dragActionRef = useRef<"select" | "move" | "">("");
   const dragMoveTargetRef = useRef<string | null>(null);
+  const pointerBaseSelectionRef = useRef<string[]>([]);
+  const pointerSelectionModeRef = useRef<SelectionMergeMode>("replace");
+  const selectionAnchorRef = useRef<string | null>(null);
   const saveSequence = useRef(0);
   const syncStatusRef = useRef(syncStatus);
 
@@ -1000,6 +1028,7 @@ function App() {
         setSelectedCells((current) =>
           current.includes(startKey) ? current.filter((key) => key !== startKey) : [...current, startKey],
         );
+        selectionAnchorRef.current = startKey;
       }
 
       pointerStartKeyRef.current = null;
@@ -1007,6 +1036,8 @@ function App() {
       pointerTypeRef.current = "";
       dragActionRef.current = "";
       dragMoveTargetRef.current = null;
+      pointerBaseSelectionRef.current = [];
+      pointerSelectionModeRef.current = "replace";
       setDragMoveTarget(null);
       setDragStart(null);
     }
@@ -1447,11 +1478,15 @@ function App() {
 
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+    const additive = event.ctrlKey || event.metaKey;
+    const extending = event.shiftKey && Boolean(selectionAnchorRef.current);
+    const anchorKey = extending ? selectionAnchorRef.current ?? key : key;
+
     pointerStartKeyRef.current = key;
     pointerMovedRef.current = false;
     pointerTypeRef.current = event.pointerType;
 
-    if (event.pointerType !== "touch" && selectedCells.includes(key) && selectedCells.length > 0) {
+    if (event.pointerType !== "touch" && !additive && !extending && selectedCells.includes(key) && selectedCells.length > 0) {
       dragActionRef.current = "move";
       dragMoveTargetRef.current = key;
       setDragMoveTarget(key);
@@ -1459,10 +1494,14 @@ function App() {
     }
 
     dragActionRef.current = "select";
-    setDragStart(key);
+    pointerBaseSelectionRef.current = additive ? selectedCells : [];
+    pointerSelectionModeRef.current = additive && !extending ? "toggle" : additive ? "add" : "replace";
+    setDragStart(anchorKey);
 
     if (event.pointerType !== "touch") {
-      setSelectedCells([key]);
+      const keys = getSelectionRectangle(anchorKey, key);
+      setSelectedCells(mergeCellSelection(pointerBaseSelectionRef.current, keys, pointerSelectionModeRef.current));
+      selectionAnchorRef.current = anchorKey;
     }
   }
 
@@ -1486,7 +1525,8 @@ function App() {
       }
 
       if (dragStart) {
-        setSelectedCells(getSelectionRectangle(dragStart, nextKey));
+        const mode = pointerSelectionModeRef.current === "toggle" ? "add" : pointerSelectionModeRef.current;
+        setSelectedCells(mergeCellSelection(pointerBaseSelectionRef.current, getSelectionRectangle(dragStart, nextKey), mode));
       }
     }
   }
@@ -1499,11 +1539,13 @@ function App() {
     if (key !== pointerStartKeyRef.current) {
       pointerMovedRef.current = true;
     }
-    setSelectedCells(getSelectionRectangle(dragStart, key));
+    const mode = pointerSelectionModeRef.current === "toggle" ? "add" : pointerSelectionModeRef.current;
+    setSelectedCells(mergeCellSelection(pointerBaseSelectionRef.current, getSelectionRectangle(dragStart, key), mode));
   }
 
   function clearSelection() {
     setDragStart(null);
+    selectionAnchorRef.current = null;
     setSelectedCells([]);
   }
 
@@ -1525,21 +1567,28 @@ function App() {
   function selectCell(key: string) {
     setGridMode("select");
     setSelectedCells([key]);
+    selectionAnchorRef.current = key;
     scrollCellIntoView(key);
   }
 
-  function selectRow(row: number) {
-    const keys = Array.from({ length: layout.cols }, (_, index) => cellKey(row, index + 1));
+  function applySelection(keys: string[], mode: SelectionMergeMode = "replace") {
     setGridMode("select");
-    setSelectedCells(keys);
-    scrollCellIntoView(keys[0]);
+    setSelectedCells((current) => mergeCellSelection(current, keys, mode));
+
+    if (keys[0]) {
+      selectionAnchorRef.current = keys[0];
+      scrollCellIntoView(keys[0]);
+    }
   }
 
-  function selectColumn(col: number) {
+  function selectRow(row: number, mode: SelectionMergeMode = "replace") {
+    const keys = Array.from({ length: layout.cols }, (_, index) => cellKey(row, index + 1));
+    applySelection(keys, mode);
+  }
+
+  function selectColumn(col: number, mode: SelectionMergeMode = "replace") {
     const keys = Array.from({ length: layout.rows }, (_, index) => cellKey(index + 1, col));
-    setGridMode("select");
-    setSelectedCells(keys);
-    scrollCellIntoView(keys[0]);
+    applySelection(keys, mode);
   }
 
   function selectSelectedRows() {
@@ -1554,6 +1603,7 @@ function App() {
     );
     setGridMode("select");
     setSelectedCells(keys);
+    selectionAnchorRef.current = keys[0] ?? null;
     scrollCellIntoView(keys[0]);
   }
 
@@ -1569,6 +1619,7 @@ function App() {
     );
     setGridMode("select");
     setSelectedCells(keys);
+    selectionAnchorRef.current = keys[0] ?? null;
     scrollCellIntoView(keys[0]);
   }
 
@@ -3325,7 +3376,7 @@ function App() {
                       key={col}
                       type="button"
                       className={`sheet-header ${selectedCols.has(col) ? "active" : ""}`}
-                      onClick={() => selectColumn(col)}
+                      onClick={(event) => selectColumn(col, event.ctrlKey || event.metaKey ? "add" : "replace")}
                       title={`Select column ${columnName(col)}`}
                     >
                       {columnName(col)}
@@ -3341,7 +3392,7 @@ function App() {
                       key={row}
                       type="button"
                       className={`sheet-header ${selectedRows.has(row) ? "active" : ""}`}
-                      onClick={() => selectRow(row)}
+                      onClick={(event) => selectRow(row, event.ctrlKey || event.metaKey ? "add" : "replace")}
                       title={`Select row ${row}`}
                     >
                       {row}
