@@ -22,17 +22,26 @@ const MIN_COLS = 1;
 const MAX_COLS = 100;
 const DEFAULT_AISLE_COLOR = "#ffc400";
 const CELL_ACTIVITY_ACTIONS = new Set(["assign_stock", "update_stock", "clear_cells", "delete_stock"]);
+const baseLayoutBlueprint = JSON.parse(fs.readFileSync(path.join(projectRoot, "src", "hestonLayout.json"), "utf8"));
+const BASE_CELL_TYPES = new Set([
+  "storage",
+  "overhead",
+  "behind",
+  "aisle",
+  "pillar",
+  "unusable",
+  "entrance",
+  "corridor",
+  "retail",
+  "office",
+  "utility",
+  "wc",
+  "kitchen",
+]);
+const LOCKED_BASE_TYPES = new Set(["aisle", "pillar", "unusable", "entrance", "corridor", "retail", "office", "utility", "wc", "kitchen"]);
+const NON_STOCK_BASE_TYPES = new Set(["aisle", "pillar", "unusable", "entrance", "corridor", "retail", "office", "utility", "wc", "kitchen"]);
 
-const defaultLayout = {
-  version: 1,
-  warehouseName: "Unitrix Warehouse",
-  rows: 14,
-  cols: 22,
-  cells: {},
-  lockedCells: {},
-  aisleCells: {},
-  stocks: [],
-};
+const defaultLayout = createDefaultLayout();
 
 fs.mkdirSync(dataDir, { recursive: true });
 
@@ -152,13 +161,15 @@ app.put("/api/layout", requireAuth, (req, res) => {
     (nextLayout.rows !== currentLayout.rows ||
       nextLayout.cols !== currentLayout.cols ||
       nextLayout.warehouseName !== currentLayout.warehouseName ||
+      nextLayout.baseLayoutId !== currentLayout.baseLayoutId ||
+      !baseCellsMatch(nextLayout.baseCells, currentLayout.baseCells) ||
       !lockedCellsMatch(nextLayout.lockedCells, currentLayout.lockedCells) ||
       !aisleCellsMatch(nextLayout.aisleCells, currentLayout.aisleCells) ||
       !lockedCellContentsMatch(nextLayout.cells, currentLayout.cells, currentLayout.lockedCells) ||
       !lockedStockDetailsMatch(nextLayout.stocks, currentLayout.stocks, currentLayout.cells, currentLayout.lockedCells) ||
       !stockRecordsPreserved(nextLayout.stocks, currentLayout.stocks))
   ) {
-    res.status(403).json({ error: "Only admins can change the warehouse name, grid size, locked cells, aisle cells, or remove legend stock." });
+    res.status(403).json({ error: "Only admins can change the warehouse name, grid size, base layout, locked cells, aisle cells, or remove legend stock." });
     return;
   }
 
@@ -310,6 +321,113 @@ app.listen(port, "0.0.0.0", () => {
   console.log(`Unitrix ${mode} listening on http://0.0.0.0:${port}`);
 });
 
+function createDefaultLayout() {
+  const expanded = expandBaseLayoutBlueprint(baseLayoutBlueprint);
+
+  return {
+    version: 1,
+    baseLayoutId: baseLayoutBlueprint.baseLayoutId,
+    warehouseName: sanitizeText(baseLayoutBlueprint.warehouseName, 80) || "Heston Warehouse",
+    rows: clamp(Number(baseLayoutBlueprint.rows), MIN_ROWS, MAX_ROWS),
+    cols: clamp(Number(baseLayoutBlueprint.cols), MIN_COLS, MAX_COLS),
+    baseCells: expanded.baseCells,
+    cells: {},
+    lockedCells: expanded.lockedCells,
+    aisleCells: {},
+    stocks: [],
+  };
+}
+
+function expandBaseLayoutBlueprint(blueprint) {
+  const baseCells = {};
+  const lockedCells = {};
+  const rows = clamp(Number(blueprint.rows), MIN_ROWS, MAX_ROWS);
+  const cols = clamp(Number(blueprint.cols), MIN_COLS, MAX_COLS);
+
+  function applyCell(row, col, zone) {
+    if (row < 1 || row > rows || col < 1 || col > cols || !BASE_CELL_TYPES.has(zone.type)) {
+      return;
+    }
+
+    const key = `${row}:${col}`;
+    const baseCell = {
+      type: zone.type,
+      label: sanitizeText(zone.label, 40),
+    };
+
+    if (baseCell.type === "storage" && !baseCell.label) {
+      delete baseCells[key];
+    } else {
+      baseCells[key] = baseCell;
+    }
+
+    if (LOCKED_BASE_TYPES.has(baseCell.type)) {
+      lockedCells[key] = true;
+    }
+  }
+
+  (blueprint.zones ?? []).forEach((zone) => {
+    (zone.ranges ?? []).forEach(([startRow, endRow, startCol, endCol]) => {
+      for (let row = Number(startRow); row <= Number(endRow); row += 1) {
+        for (let col = Number(startCol); col <= Number(endCol); col += 1) {
+          applyCell(row, col, zone);
+        }
+      }
+    });
+
+    (zone.cells ?? []).forEach(([row, col]) => applyCell(Number(row), Number(col), zone));
+  });
+
+  return { baseCells, lockedCells };
+}
+
+function normalizeBaseCells(value, rows, cols) {
+  if (!value || typeof value !== "object") {
+    return expandBaseLayoutBlueprint(baseLayoutBlueprint).baseCells;
+  }
+
+  return Object.fromEntries(
+    Object.entries(value)
+      .slice(0, rows * cols)
+      .flatMap(([key, rawBaseCell]) => {
+        const match = /^(\d+):(\d+)$/.exec(key);
+        const baseCell = normalizeBaseCell(rawBaseCell);
+
+        if (!match || !baseCell) {
+          return [];
+        }
+
+        const row = Number(match[1]);
+        const col = Number(match[2]);
+
+        if (row < 1 || row > rows || col < 1 || col > cols || (baseCell.type === "storage" && !baseCell.label)) {
+          return [];
+        }
+
+        return [[key, baseCell]];
+      }),
+  );
+}
+
+function normalizeBaseCell(value) {
+  if (!value || typeof value !== "object" || !BASE_CELL_TYPES.has(value.type)) {
+    return null;
+  }
+
+  return {
+    type: value.type,
+    label: sanitizeText(value.label, 40),
+  };
+}
+
+function getBaseCell(baseCells, key) {
+  return baseCells?.[key] ?? { type: "storage", label: "" };
+}
+
+function isBaseCellStockAssignable(baseCell) {
+  return !NON_STOCK_BASE_TYPES.has(baseCell.type);
+}
+
 function seedDatabase() {
   const now = new Date().toISOString();
   const userCount = get("SELECT COUNT(*) AS count FROM users")?.count ?? 0;
@@ -415,10 +533,15 @@ function normalizeLayout(value) {
     return null;
   }
 
+  if (value.baseLayoutId !== baseLayoutBlueprint.baseLayoutId || !value.baseCells) {
+    return createDefaultLayout();
+  }
+
   const stocks = Array.isArray(value.stocks)
     ? value.stocks.slice(0, 500).map((stock) => normalizeStock(stock)).filter(Boolean)
     : [];
   const stockIds = new Set(stocks.map((stock) => stock.id));
+  const baseCells = normalizeBaseCells(value.baseCells, Math.round(rows), Math.round(cols));
   const cells = {};
   const lockedCells = {};
   const aisleCells = {};
@@ -438,7 +561,7 @@ function normalizeLayout(value) {
       const row = Number(match[1]);
       const col = Number(match[2]);
 
-      if (row >= 1 && row <= rows && col >= 1 && col <= cols) {
+      if (row >= 1 && row <= rows && col >= 1 && col <= cols && isBaseCellStockAssignable(getBaseCell(baseCells, key))) {
         cells[key] = stockId;
       }
     });
@@ -483,9 +606,11 @@ function normalizeLayout(value) {
 
   return {
     version: 1,
-    warehouseName: sanitizeText(value.warehouseName, 80) || "Unitrix Warehouse",
+    baseLayoutId: baseLayoutBlueprint.baseLayoutId,
+    warehouseName: sanitizeText(value.warehouseName, 80) || baseLayoutBlueprint.warehouseName || "Heston Warehouse",
     rows: Math.round(rows),
     cols: Math.round(cols),
+    baseCells,
     cells,
     lockedCells,
     aisleCells,
@@ -495,6 +620,19 @@ function normalizeLayout(value) {
 
 function lockedCellsMatch(nextLockedCells, currentLockedCells) {
   return cellKeySetMatch(nextLockedCells, currentLockedCells);
+}
+
+function baseCellsMatch(nextBaseCells, currentBaseCells) {
+  const nextEntries = Object.entries(nextBaseCells ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const currentEntries = Object.entries(currentBaseCells ?? {}).sort(([a], [b]) => a.localeCompare(b));
+
+  return (
+    nextEntries.length === currentEntries.length &&
+    nextEntries.every(
+      ([key, baseCell], index) =>
+        key === currentEntries[index][0] && baseCellFingerprint(baseCell) === baseCellFingerprint(currentEntries[index][1]),
+    )
+  );
 }
 
 function aisleCellsMatch(nextAisleCells, currentAisleCells) {
@@ -515,6 +653,11 @@ function cellKeySetMatch(nextCells, currentCells) {
   const currentKeys = Object.keys(currentCells ?? {}).sort();
 
   return nextKeys.length === currentKeys.length && nextKeys.every((key, index) => key === currentKeys[index]);
+}
+
+function baseCellFingerprint(baseCell) {
+  const normalized = normalizeBaseCell(baseCell);
+  return normalized ? JSON.stringify([normalized.type, normalized.label]) : "";
 }
 
 function normalizeAisleCell(key, value) {

@@ -47,9 +47,12 @@ import {
   saveLayout,
   updateUser,
 } from "./api";
+import hestonLayoutBlueprint from "./hestonLayout.json";
 import {
   AisleCell,
   AisleDirection,
+  BaseCell,
+  BaseCellType,
   AuditEntry,
   AuthUser,
   SaveAudit,
@@ -72,6 +75,7 @@ type CopiedCell = {
   colOffset: number;
   stockId: string | null;
   aisle: AisleCell | null;
+  baseCell: BaseCell | null;
 };
 
 type CopiedCells = {
@@ -86,6 +90,63 @@ const MIN_COLS = 1;
 const MAX_COLS = 100;
 const UNDO_LIMIT = 25;
 const defaultAisleColor = "#ffc400";
+const defaultBaseCell: BaseCell = { type: "storage", label: "" };
+
+type BaseLayoutZone = {
+  type: BaseCellType;
+  label?: string;
+  ranges?: number[][];
+  cells?: number[][];
+};
+
+type BaseLayoutBlueprint = {
+  baseLayoutId: string;
+  warehouseName: string;
+  rows: number;
+  cols: number;
+  zones: BaseLayoutZone[];
+};
+
+const baseLayoutBlueprint = hestonLayoutBlueprint as BaseLayoutBlueprint;
+const lockedBaseTypes = new Set<BaseCellType>([
+  "aisle",
+  "pillar",
+  "unusable",
+  "entrance",
+  "corridor",
+  "retail",
+  "office",
+  "utility",
+  "wc",
+  "kitchen",
+]);
+const nonStockBaseTypes = new Set<BaseCellType>([
+  "aisle",
+  "pillar",
+  "unusable",
+  "entrance",
+  "corridor",
+  "retail",
+  "office",
+  "utility",
+  "wc",
+  "kitchen",
+]);
+const baseCellOptions: Array<{ type: BaseCellType; label: string }> = [
+  { type: "storage", label: "Box storage" },
+  { type: "overhead", label: "Overhead storage" },
+  { type: "behind", label: "Behind aisle storage" },
+  { type: "aisle", label: "Aisle" },
+  { type: "pillar", label: "Pillar" },
+  { type: "unusable", label: "Unusable" },
+  { type: "entrance", label: "Entrance / exit" },
+  { type: "corridor", label: "Corridor" },
+  { type: "retail", label: "Retail space" },
+  { type: "office", label: "Office" },
+  { type: "utility", label: "Utility room" },
+  { type: "wc", label: "WC" },
+  { type: "kitchen", label: "Kitchen" },
+];
 
 const palette = [
   "#2f80ed",
@@ -109,22 +170,10 @@ const emptyDraft: StockDraft = {
   color: palette[0],
 };
 
-function createInitialLayout(): WarehouseLayout {
-  return {
-    version: 1,
-    warehouseName: "Unitrix Warehouse",
-    rows: 14,
-    cols: 22,
-    cells: {},
-    lockedCells: {},
-    aisleCells: {},
-    stocks: [],
-  };
-}
-
 function cloneLayout(layout: WarehouseLayout): WarehouseLayout {
   return {
     ...layout,
+    baseCells: Object.fromEntries(Object.entries(layout.baseCells).map(([key, baseCell]) => [key, { ...baseCell }])),
     cells: { ...layout.cells },
     lockedCells: { ...layout.lockedCells },
     aisleCells: Object.fromEntries(Object.entries(layout.aisleCells).map(([key, aisle]) => [key, { ...aisle }])),
@@ -218,6 +267,113 @@ function getSelectionBounds(keys: string[]) {
   };
 }
 
+function expandBaseLayoutBlueprint(blueprint: BaseLayoutBlueprint) {
+  const baseCells: Record<string, BaseCell> = {};
+  const lockedCells: Record<string, true> = {};
+
+  function applyCell(row: number, col: number, zone: BaseLayoutZone) {
+    if (row < 1 || row > blueprint.rows || col < 1 || col > blueprint.cols) {
+      return;
+    }
+
+    const key = `${row}:${col}`;
+    const baseCell = {
+      type: zone.type,
+      label: (zone.label ?? "").slice(0, 40),
+    };
+
+    if (baseCell.type === "storage" && !baseCell.label) {
+      delete baseCells[key];
+    } else {
+      baseCells[key] = baseCell;
+    }
+
+    if (lockedBaseTypes.has(baseCell.type)) {
+      lockedCells[key] = true;
+    }
+  }
+
+  blueprint.zones.forEach((zone) => {
+    zone.ranges?.forEach(([startRow, endRow, startCol, endCol]) => {
+      for (let row = startRow; row <= endRow; row += 1) {
+        for (let col = startCol; col <= endCol; col += 1) {
+          applyCell(row, col, zone);
+        }
+      }
+    });
+
+    zone.cells?.forEach(([row, col]) => applyCell(row, col, zone));
+  });
+
+  return { baseCells, lockedCells };
+}
+
+function createInitialLayout(): WarehouseLayout {
+  const expanded = expandBaseLayoutBlueprint(baseLayoutBlueprint);
+
+  return {
+    version: 1,
+    baseLayoutId: baseLayoutBlueprint.baseLayoutId,
+    warehouseName: baseLayoutBlueprint.warehouseName,
+    rows: clamp(Math.round(baseLayoutBlueprint.rows), MIN_ROWS, MAX_ROWS),
+    cols: clamp(Math.round(baseLayoutBlueprint.cols), MIN_COLS, MAX_COLS),
+    baseCells: expanded.baseCells,
+    cells: {},
+    lockedCells: expanded.lockedCells,
+    aisleCells: {},
+    stocks: [],
+  };
+}
+
+function normalizeBaseCell(value: unknown): BaseCell | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const candidate = value as Partial<BaseCell>;
+  const type = baseCellOptions.find((option) => option.type === candidate.type)?.type;
+
+  if (!type) {
+    return null;
+  }
+
+  return {
+    type,
+    label: String(candidate.label ?? "").slice(0, 40),
+  };
+}
+
+function normalizeBaseCells(value: unknown, rows: number, cols: number) {
+  if (!value || typeof value !== "object") {
+    return expandBaseLayoutBlueprint(baseLayoutBlueprint).baseCells;
+  }
+
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([key, rawBaseCell]) => {
+      const { row, col } = parseCellKey(key);
+      const baseCell = normalizeBaseCell(rawBaseCell);
+
+      if (!baseCell || row < 1 || row > rows || col < 1 || col > cols) {
+        return [];
+      }
+
+      if (baseCell.type === "storage" && !baseCell.label) {
+        return [];
+      }
+
+      return [[key, baseCell]];
+    }),
+  );
+}
+
+function isBaseCellStockAssignable(baseCell: BaseCell) {
+  return !nonStockBaseTypes.has(baseCell.type);
+}
+
+function getBaseCell(layout: WarehouseLayout, key: string) {
+  return layout.baseCells[key] ?? defaultBaseCell;
+}
+
 function normalizeLayout(value: unknown): WarehouseLayout | null {
   if (!value || typeof value !== "object") {
     return null;
@@ -236,11 +392,21 @@ function normalizeLayout(value: unknown): WarehouseLayout | null {
     return null;
   }
 
+  if (layout.baseLayoutId !== baseLayoutBlueprint.baseLayoutId || !layout.baseCells) {
+    return createInitialLayout();
+  }
+
+  const rows = clamp(Math.round(layout.rows), MIN_ROWS, MAX_ROWS);
+  const cols = clamp(Math.round(layout.cols), MIN_COLS, MAX_COLS);
+  const baseCells = normalizeBaseCells(layout.baseCells, rows, cols);
+
   return {
     version: 1,
+    baseLayoutId: baseLayoutBlueprint.baseLayoutId,
     warehouseName: layout.warehouseName,
-    rows: clamp(Math.round(layout.rows), MIN_ROWS, MAX_ROWS),
-    cols: clamp(Math.round(layout.cols), MIN_COLS, MAX_COLS),
+    rows,
+    cols,
+    baseCells,
     cells: layout.cells,
     lockedCells: layout.lockedCells && typeof layout.lockedCells === "object" ? layout.lockedCells : {},
     aisleCells: normalizeAisleCells(layout.aisleCells),
@@ -364,6 +530,46 @@ function fileSlug(value: string, fallback: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || fallback;
 }
 
+function baseCellFill(baseType: BaseCellType) {
+  switch (baseType) {
+    case "overhead":
+      return "#d9dddc";
+    case "behind":
+      return "#2f80ed";
+    case "aisle":
+      return "#f4a300";
+    case "pillar":
+      return "#050505";
+    case "unusable":
+      return "#f2d23b";
+    case "entrance":
+      return "#2f8d57";
+    case "corridor":
+      return "#8e44ad";
+    case "retail":
+      return "#f6eef7";
+    case "office":
+      return "#e7efe8";
+    case "utility":
+      return "#fff176";
+    case "wc":
+      return "#f8fbff";
+    case "kitchen":
+      return "#f2e4d6";
+    case "storage":
+    default:
+      return "#ffffff";
+  }
+}
+
+function baseCellTextColor(baseType: BaseCellType) {
+  if (baseType === "pillar" || baseType === "behind" || baseType === "entrance" || baseType === "corridor") {
+    return "#ffffff";
+  }
+
+  return "#172033";
+}
+
 function csvValue(value: string) {
   return `"${value.replace(/"/g, '""')}"`;
 }
@@ -449,6 +655,8 @@ function App() {
   const [aisleDirection, setAisleDirection] = useState<AisleDirection>("vertical");
   const [aisleLabel, setAisleLabel] = useState("");
   const [aisleColor, setAisleColor] = useState(defaultAisleColor);
+  const [baseCellType, setBaseCellType] = useState<BaseCellType>("overhead");
+  const [baseCellLabel, setBaseCellLabel] = useState("");
   const [draft, setDraft] = useState<StockDraft>(emptyDraft);
   const [editingStockId, setEditingStockId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
@@ -480,13 +688,33 @@ function App() {
   const aisleSet = useMemo(() => new Set(Object.keys(layout.aisleCells)), [layout.aisleCells]);
   const selectedSet = useMemo(() => new Set(selectedCells), [selectedCells]);
   const selectedUnlockedCells = useMemo(
-    () => selectedCells.filter((key) => !aisleSet.has(key) && (isAdmin || !lockedSet.has(key))),
-    [aisleSet, isAdmin, lockedSet, selectedCells],
+    () =>
+      selectedCells.filter((key) => {
+        const baseCell = getBaseCell(layout, key);
+        return !aisleSet.has(key) && isBaseCellStockAssignable(baseCell) && (isAdmin || !lockedSet.has(key));
+      }),
+    [aisleSet, isAdmin, layout, lockedSet, selectedCells],
   );
   const selectedLockedCount = selectedCells.filter((key) => !isAdmin && !aisleSet.has(key) && lockedSet.has(key)).length;
-  const selectedAisleCount = selectedCells.filter((key) => aisleSet.has(key)).length;
+  const selectedAisleCount = selectedCells.filter((key) => aisleSet.has(key) || getBaseCell(layout, key).type === "aisle").length;
+  const selectedUnavailableCount = selectedCells.filter(
+    (key) => aisleSet.has(key) || !isBaseCellStockAssignable(getBaseCell(layout, key)),
+  ).length;
   const totalLockedCells = Object.keys(layout.lockedCells).length;
-  const totalAisleCells = Object.keys(layout.aisleCells).length;
+  const totalAisleCells = Object.keys(layout.aisleCells).length + Object.values(layout.baseCells).filter((cell) => cell.type === "aisle").length;
+  const totalBoxSlots = useMemo(() => {
+    let total = 0;
+
+    for (let row = 1; row <= layout.rows; row += 1) {
+      for (let col = 1; col <= layout.cols; col += 1) {
+        if (isBaseCellStockAssignable(getBaseCell(layout, cellKey(row, col)))) {
+          total += 1;
+        }
+      }
+    }
+
+    return total;
+  }, [layout]);
   const selectedAisleGroups = useMemo(() => {
     return Array.from(
       new Set(
@@ -504,13 +732,13 @@ function App() {
 
     selectedCells.forEach((key) => {
       const stockId = layout.cells[key];
-      if (stockId) {
+      if (stockId && !aisleSet.has(key) && isBaseCellStockAssignable(getBaseCell(layout, key))) {
         ids.add(stockId);
       }
     });
 
     return ids;
-  }, [layout.cells, selectedCells]);
+  }, [aisleSet, layout, selectedCells]);
 
   const cells = useMemo(() => {
     const next = [];
@@ -520,10 +748,16 @@ function App() {
         const key = cellKey(row, col);
         const aisleCell = layout.aisleCells[key];
         const aisle = Boolean(aisleCell);
+        const baseCell = getBaseCell(layout, key);
+        const baseAssignable = isBaseCellStockAssignable(baseCell);
         next.push({
           key,
           row,
           col,
+          baseCell,
+          baseType: baseCell.type,
+          baseLabel: baseCell.label,
+          baseAssignable,
           aisle,
           aisleRole: aisleCell?.role,
           aisleDirection: aisleCell?.direction,
@@ -531,26 +765,29 @@ function App() {
           aisleLabel: aisleCell?.label,
           aisleGroupId: aisleCell?.groupId,
           locked: Boolean(layout.lockedCells[key]),
-          stock: aisle ? undefined : stockById.get(layout.cells[key]),
+          stock: aisle || !baseAssignable ? undefined : stockById.get(layout.cells[key]),
         });
       }
     }
 
     return next;
-  }, [layout.rows, layout.cols, layout.cells, layout.lockedCells, layout.aisleCells, stockById]);
+  }, [layout, stockById]);
 
   const stockLocations = useMemo(() => {
     const locations = new Map<string, string[]>();
 
-    Object.entries(layout.cells).forEach(([key, stockId]) => {
-      const { row, col } = parseCellKey(key);
-      const next = locations.get(stockId) ?? [];
-      next.push(cellLabel(row, col));
-      locations.set(stockId, next);
+    cells.forEach((cell) => {
+      if (!cell.stock) {
+        return;
+      }
+
+      const next = locations.get(cell.stock.id) ?? [];
+      next.push(cellLabel(cell.row, cell.col));
+      locations.set(cell.stock.id, next);
     });
 
     return locations;
-  }, [layout.cells]);
+  }, [cells]);
 
   const searchMatches = useMemo(() => {
     const term = normaliseSearch(searchTerm);
@@ -596,18 +833,20 @@ function App() {
       return 0;
     }
 
-    return Object.entries(layout.cells).filter(([key, stockId]) => stockId === editingStockId && layout.lockedCells[key]).length;
-  }, [editingStockId, layout.cells, layout.lockedCells]);
+    return cells.filter((cell) => cell.stock?.id === editingStockId && cell.locked).length;
+  }, [cells, editingStockId]);
 
   const stockCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    Object.values(layout.cells).forEach((stockId) => {
-      counts.set(stockId, (counts.get(stockId) ?? 0) + 1);
+    cells.forEach((cell) => {
+      if (cell.stock) {
+        counts.set(cell.stock.id, (counts.get(cell.stock.id) ?? 0) + 1);
+      }
     });
     return counts;
-  }, [layout.cells]);
+  }, [cells]);
 
-  const filledCells = Object.keys(layout.cells).length;
+  const filledCells = cells.filter((cell) => cell.stock).length;
   const totalCells = layout.rows * layout.cols;
   const canApplyGridSize =
     isAdmin && (gridSizeDraft.rows !== String(layout.rows) || gridSizeDraft.cols !== String(layout.cols));
@@ -691,7 +930,7 @@ function App() {
         visualAutoFitRef.current = false;
       });
     }
-  }, [cells, currentPage, filledCells, layout, stockCounts, totalAisleCells, totalLockedCells]);
+  }, [cells, currentPage, filledCells, layout, stockCounts, totalAisleCells, totalBoxSlots, totalLockedCells]);
 
   useEffect(() => {
     if (!user) {
@@ -935,7 +1174,15 @@ function App() {
     Object.entries(previous.cells).forEach(([key, stockId]) => {
       const { row, col } = parseCellKey(key);
 
-      if (row >= 1 && row <= current.rows && col >= 1 && col <= current.cols && !current.aisleCells[key] && stockIds.has(stockId)) {
+      if (
+        row >= 1 &&
+        row <= current.rows &&
+        col >= 1 &&
+        col <= current.cols &&
+        !current.aisleCells[key] &&
+        isBaseCellStockAssignable(getBaseCell(current, key)) &&
+        stockIds.has(stockId)
+      ) {
         cells[key] = stockId;
       }
     });
@@ -943,7 +1190,7 @@ function App() {
     Object.keys(current.lockedCells).forEach((key) => {
       const stockId = current.cells[key];
 
-      if (stockId && stockIds.has(stockId)) {
+      if (stockId && isBaseCellStockAssignable(getBaseCell(current, key)) && stockIds.has(stockId)) {
         cells[key] = stockId;
       } else {
         delete cells[key];
@@ -959,6 +1206,8 @@ function App() {
       warehouseName: current.warehouseName,
       rows: current.rows,
       cols: current.cols,
+      baseLayoutId: current.baseLayoutId,
+      baseCells: current.baseCells,
       cells,
       lockedCells: current.lockedCells,
       aisleCells: current.aisleCells,
@@ -1011,8 +1260,16 @@ function App() {
     updateSharedLayout(
       (current) => {
         const cells: Record<string, string> = {};
+        const baseCells: Record<string, BaseCell> = {};
         const lockedCells: Record<string, true> = {};
         const aisleCells: Record<string, AisleCell> = {};
+
+        Object.entries(current.baseCells).forEach(([key, baseCell]) => {
+          const { row, col } = parseCellKey(key);
+          if (row <= rows && col <= cols) {
+            baseCells[key] = { ...baseCell };
+          }
+        });
 
         Object.entries(current.cells).forEach(([key, stockId]) => {
           const { row, col } = parseCellKey(key);
@@ -1037,7 +1294,7 @@ function App() {
           }
         });
 
-        return { ...current, rows, cols, cells, lockedCells, aisleCells };
+        return { ...current, rows, cols, baseCells, cells, lockedCells, aisleCells };
       },
       {
         action: "resize_map",
@@ -1347,6 +1604,7 @@ function App() {
           colOffset: col - bounds.minCol,
           stockId: aisle ? null : layout.cells[key] ?? null,
           aisle: aisle ? { ...aisle } : null,
+          baseCell: layout.baseCells[key] ? { ...layout.baseCells[key] } : null,
         };
       })
       .sort((a, b) => a.rowOffset - b.rowOffset || a.colOffset - b.colOffset);
@@ -1376,10 +1634,11 @@ function App() {
     }
 
     const copiedAisleCount = copiedCells.cells.filter((cell) => cell.aisle).length;
+    const copiedBaseCellCount = copiedCells.cells.filter((cell) => cell.baseCell).length;
 
-    if (copiedAisleCount > 0 && !isAdmin) {
+    if ((copiedAisleCount > 0 || copiedBaseCellCount > 0) && !isAdmin) {
       setSyncStatus("error");
-      setSyncError("Only admins can paste copied aisle cells.");
+      setSyncError("Only admins can paste copied warehouse structure.");
       return;
     }
 
@@ -1402,24 +1661,36 @@ function App() {
       return [{ key: cellKey(row, col), copiedCell }];
     });
     const editableTargets = pasteTargets.filter(({ key, copiedCell }) => {
+      const targetBaseCell = copiedCell.baseCell ?? getBaseCell(layout, key);
+
       if (isAdmin) {
-        return true;
+        return Boolean(copiedCell.aisle || copiedCell.baseCell || isBaseCellStockAssignable(targetBaseCell));
       }
 
-      return !copiedCell.aisle && !layout.aisleCells[key] && !layout.lockedCells[key];
+      return (
+        !copiedCell.aisle &&
+        !copiedCell.baseCell &&
+        !layout.aisleCells[key] &&
+        isBaseCellStockAssignable(targetBaseCell) &&
+        !layout.lockedCells[key]
+      );
     });
 
     if (editableTargets.length === 0) {
       setSyncStatus("error");
-      setSyncError("Copied cells cannot be pasted into locked, aisle, or out-of-map cells.");
+      setSyncError("Copied cells cannot be pasted into locked, structural, or out-of-map cells.");
       return;
     }
 
     const editableAisleCount = editableTargets.filter(({ copiedCell }) => copiedCell.aisle).length;
-    const onlyPastingAisles = editableAisleCount > 0 && editableAisleCount === editableTargets.length;
+    const editableBaseCount = editableTargets.filter(({ copiedCell }) => copiedCell.baseCell).length;
+    const onlyPastingStructure =
+      editableTargets.length > 0 &&
+      editableTargets.every(({ copiedCell }) => Boolean(copiedCell.aisle || copiedCell.baseCell) && !copiedCell.stockId);
 
     updateSharedLayout(
       (current) => {
+        const baseCells = { ...current.baseCells };
         const cells = { ...current.cells };
         const lockedCells = { ...current.lockedCells };
         const aisleCells = { ...current.aisleCells };
@@ -1442,22 +1713,42 @@ function App() {
             return;
           }
 
+          if (copiedCell.baseCell) {
+            if (copiedCell.baseCell.type === "storage" && !copiedCell.baseCell.label) {
+              delete baseCells[key];
+            } else {
+              baseCells[key] = { ...copiedCell.baseCell };
+            }
+
+            delete aisleCells[key];
+
+            if (lockedBaseTypes.has(copiedCell.baseCell.type)) {
+              lockedCells[key] = true;
+            } else {
+              delete lockedCells[key];
+            }
+          }
+
           if (isAdmin) {
             delete aisleCells[key];
           }
 
-          if (copiedCell.stockId && stockIds.has(copiedCell.stockId)) {
+          const targetBaseCell = copiedCell.baseCell ?? getBaseCell({ ...current, baseCells }, key);
+
+          if (!isBaseCellStockAssignable(targetBaseCell)) {
+            delete cells[key];
+          } else if (copiedCell.stockId && stockIds.has(copiedCell.stockId)) {
             cells[key] = copiedCell.stockId;
           } else {
             delete cells[key];
           }
         });
 
-        return { ...current, cells, lockedCells, aisleCells };
+        return { ...current, baseCells, cells, lockedCells, aisleCells };
       },
       {
-        action: onlyPastingAisles ? "mark_aisles" : "assign_stock",
-        summary: `${user?.name ?? "User"} pasted copied cells to ${formatCellSelection(editableTargets.map(({ key }) => key))}`,
+        action: onlyPastingStructure ? "update_base_layout" : "assign_stock",
+        summary: `${user?.name ?? "User"} pasted ${editableBaseCount + editableAisleCount > 0 ? "copied structure" : "copied cells"} to ${formatCellSelection(editableTargets.map(({ key }) => key))}`,
       },
     );
 
@@ -1467,7 +1758,11 @@ function App() {
   function moveStockToSelection() {
     if (!movingStockId || selectedUnlockedCells.length === 0) {
       setSyncStatus("error");
-      setSyncError(selectedAisleCount > 0 ? "Aisle cells cannot be used as stock destinations." : "Select the destination cells before moving stock.");
+      setSyncError(
+        selectedUnavailableCount > 0
+          ? "Structural cells cannot be used as stock destinations."
+          : "Select the destination cells before moving stock.",
+      );
       return;
     }
 
@@ -1544,9 +1839,9 @@ function App() {
       if (selectedLockedCount > 0) {
         setSyncStatus("error");
         setSyncError("Selected cells are locked. Ask an admin to unlock them first.");
-      } else if (selectedAisleCount > 0) {
+      } else if (selectedUnavailableCount > 0) {
         setSyncStatus("error");
-        setSyncError("Selected cells are aisles. Clear the aisle marking before assigning stock.");
+        setSyncError("Selected cells are structural areas. Change them to storage slots before assigning stock.");
       }
       return;
     }
@@ -1596,9 +1891,9 @@ function App() {
       if (selectedLockedCount > 0) {
         setSyncStatus("error");
         setSyncError("Selected cells are locked. Ask an admin to unlock them first.");
-      } else if (selectedAisleCount > 0) {
+      } else if (selectedUnavailableCount > 0) {
         setSyncStatus("error");
-        setSyncError("Selected cells are aisles. Use Clear aisle to remove aisle markings.");
+        setSyncError("Selected cells are structural areas. Change them to storage slots before clearing stock.");
       }
       return;
     }
@@ -1616,6 +1911,53 @@ function App() {
         summary: `${user?.name ?? "User"} cleared ${formatCellSelection(selectedUnlockedCells)}`,
       },
     );
+  }
+
+  function setSelectedBaseCells() {
+    if (!isAdmin || selectedCells.length === 0) {
+      return;
+    }
+
+    const label = baseCellLabel.trim().slice(0, 40);
+    const option = baseCellOptions.find((item) => item.type === baseCellType);
+
+    updateSharedLayout(
+      (current) => {
+        const baseCells = { ...current.baseCells };
+        const cells = { ...current.cells };
+        const lockedCells = { ...current.lockedCells };
+        const aisleCells = { ...current.aisleCells };
+
+        selectedCells.forEach((key) => {
+          if (baseCellType === "storage" && !label) {
+            delete baseCells[key];
+          } else {
+            baseCells[key] = { type: baseCellType, label };
+          }
+
+          delete aisleCells[key];
+
+          if (lockedBaseTypes.has(baseCellType)) {
+            lockedCells[key] = true;
+            delete cells[key];
+          } else {
+            delete lockedCells[key];
+          }
+
+          if (nonStockBaseTypes.has(baseCellType)) {
+            delete cells[key];
+          }
+        });
+
+        return { ...current, baseCells, cells, lockedCells, aisleCells };
+      },
+      {
+        action: "update_base_layout",
+        summary: `${user?.name ?? "Admin"} changed ${formatCellSelection(selectedCells)} to ${label || option?.label || "base cells"}`,
+      },
+    );
+
+    setQuickMessage(`Updated ${selectedCells.length} base cell${selectedCells.length === 1 ? "" : "s"}`);
   }
 
   function lockSelectedCells() {
@@ -1836,7 +2178,7 @@ function App() {
     context.fillStyle = "#63706a";
     context.font = "700 12px Inter, Arial, sans-serif";
     context.fillText(
-      `${layout.rows} rows x ${layout.cols} columns | ${filledCells} filled | ${totalLockedCells} locked | ${totalAisleCells} aisle`,
+      `${layout.rows} rows x ${layout.cols} columns | ${totalBoxSlots} box slots | ${filledCells} filled | ${totalLockedCells} locked | ${totalAisleCells} aisle`,
       padding,
       56,
     );
@@ -1861,7 +2203,7 @@ function App() {
     cells.forEach((cell) => {
       const x = left + (cell.col - 1) * cellSize;
       const y = top + (cell.row - 1) * cellSize;
-      const fill = cell.stock?.color ?? "#ffffff";
+      const fill = cell.stock?.color ?? baseCellFill(cell.baseType);
 
       context.fillStyle = cell.aisle ? "#ffffff" : fill;
       context.fillRect(x, y, cellSize, cellSize);
@@ -1904,6 +2246,10 @@ function App() {
         context.fillStyle = readableTextColor(cell.stock.color);
         context.font = `800 ${cellSize >= 36 ? 10 : 8}px Inter, Arial, sans-serif`;
         context.fillText((cell.stock.sku || cell.stock.name).slice(0, cellSize >= 36 ? 8 : 5), x + cellSize / 2, y + cellSize / 2);
+      } else if (!cell.stock && cell.baseLabel && !cell.baseAssignable && cellSize >= 34) {
+        context.fillStyle = baseCellTextColor(cell.baseType);
+        context.font = "800 7px Inter, Arial, sans-serif";
+        context.fillText(cell.baseLabel.slice(0, 6), x + cellSize / 2, y + cellSize / 2);
       }
     });
 
@@ -2431,12 +2777,12 @@ function App() {
                 <p>Cells</p>
               </div>
               <div>
-                <span>{filledCells}</span>
-                <p>Filled</p>
+                <span>{totalBoxSlots}</span>
+                <p>Box slots</p>
               </div>
               <div>
-                <span>{layout.stocks.length}</span>
-                <p>Stocks</p>
+                <span>{filledCells}</span>
+                <p>Filled</p>
               </div>
               <div>
                 <span>{totalLockedCells}</span>
@@ -2460,9 +2806,9 @@ function App() {
               <p className="notice error">{selectedLockedCount} selected cell{selectedLockedCount === 1 ? " is" : "s are"} locked.</p>
             )}
 
-            {selectedAisleCount > 0 && (
+            {selectedUnavailableCount > 0 && (
               <p className={`notice ${!isAdmin ? "error" : ""}`}>
-                {selectedAisleCount} selected cell{selectedAisleCount === 1 ? " is" : "s are"} marked as aisle.
+                {selectedUnavailableCount} selected cell{selectedUnavailableCount === 1 ? " is" : "s are"} structural and cannot hold stock.
               </p>
             )}
 
@@ -2590,49 +2936,36 @@ function App() {
             )}
 
             {isAdmin && (
-              <div className="aisle-tools">
-                <div className="field">
-                  <span>Aisle direction</span>
-                  <div className="mode-toggle compact-toggle" aria-label="Aisle direction">
-                    <button
-                      type="button"
-                      className={aisleDirection === "vertical" ? "active" : ""}
-                      onClick={() => setAisleDirection("vertical")}
-                    >
-                      Vertical
-                    </button>
-                    <button
-                      type="button"
-                      className={aisleDirection === "horizontal" ? "active" : ""}
-                      onClick={() => setAisleDirection("horizontal")}
-                    >
-                      Horizontal
-                    </button>
-                  </div>
-                </div>
-
-                <div className="field-row">
-                  <label className="field">
-                    <span>Aisle label</span>
-                    <input value={aisleLabel} maxLength={28} onChange={(event) => setAisleLabel(event.target.value)} />
-                  </label>
-                  <label className="field">
-                    <span>Aisle colour</span>
-                    <input type="color" value={aisleColor} onChange={(event) => setAisleColor(event.target.value)} />
-                  </label>
-                </div>
-              </div>
-            )}
-
-            {isAdmin && (
-              <div className="button-row">
-                <button type="button" className="secondary-button" onClick={markSelectedAsAisles}>
+              <div className="base-layout-tools">
+                <div className="panel-heading compact-heading">
                   <MapPinned size={17} aria-hidden="true" />
-                  Make aisle
-                </button>
-                <button type="button" className="secondary-button" onClick={clearSelectedAisles}>
-                  <Eraser size={17} aria-hidden="true" />
-                  Clear aisle
+                  <h2>Base Layout</h2>
+                </div>
+
+                <label className="field">
+                  <span>Cell type</span>
+                  <select value={baseCellType} onChange={(event) => setBaseCellType(event.target.value as BaseCellType)}>
+                    {baseCellOptions.map((option) => (
+                      <option key={option.type} value={option.type}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="field">
+                  <span>Section name</span>
+                  <input
+                    value={baseCellLabel}
+                    maxLength={40}
+                    placeholder={baseCellOptions.find((option) => option.type === baseCellType)?.label}
+                    onChange={(event) => setBaseCellLabel(event.target.value)}
+                  />
+                </label>
+
+                <button type="button" className="secondary-button full-width-button" onClick={setSelectedBaseCells} disabled={selectedCells.length === 0}>
+                  <MapPinned size={17} aria-hidden="true" />
+                  Set base cells
                 </button>
               </div>
             )}
@@ -2685,8 +3018,9 @@ function App() {
                 const searchActive = searchTerm.trim().length > 0;
                 const matchesSearch = cellSearchMatches.has(cell.key);
                 const dimmed = searchActive && !matchesSearch;
-                const textColor = cell.stock ? readableTextColor(cell.stock.color) : undefined;
-                const title = `${cellLabel(cell.row, cell.col)}${
+                const textColor = cell.stock ? readableTextColor(cell.stock.color) : baseCellTextColor(cell.baseType);
+                const baseName = cell.baseLabel || baseCellOptions.find((option) => option.type === cell.baseType)?.label || "Storage";
+                const title = `${cellLabel(cell.row, cell.col)} | ${baseName}${
                   cell.aisle ? ` | ${cell.aisleLabel || "Aisle"} ${cell.aisleDirection}` : ""
                 }${cell.locked ? " | Locked" : ""}${
                   cell.stock ? ` | ${cell.stock.name} ${cell.stock.sku}` : ""
@@ -2702,7 +3036,7 @@ function App() {
                     key={cell.key}
                     type="button"
                     data-cell-key={cell.key}
-                    className={`cell ${selected ? "selected" : ""} ${
+                    className={`cell base-${cell.baseType} ${!cell.baseAssignable ? "structural" : ""} ${selected ? "selected" : ""} ${
                       cell.aisle ? `aisle aisle-${cell.aisleRole} aisle-${cell.aisleDirection}` : ""
                     } ${
                       cell.locked ? "locked" : ""
@@ -2718,9 +3052,12 @@ function App() {
                     title={title}
                     aria-label={title}
                   >
-                    {!cell.aisle && <span>{cellLabel(cell.row, cell.col)}</span>}
+                    {!cell.aisle && <span>{cell.baseLabel || cellLabel(cell.row, cell.col)}</span>}
                     {cell.locked && !cell.aisle && <Lock className="cell-lock" size={10} aria-hidden="true" />}
                     {cell.stock && !cell.aisle && <strong>{cell.stock.sku || cell.stock.name.slice(0, 8)}</strong>}
+                    {!cell.stock && !cell.aisle && cell.baseType !== "storage" && (
+                      <strong>{baseName.slice(0, 10)}</strong>
+                    )}
                     {cell.aisle && cell.aisleLabel && (cell.aisleRole === "start" || cell.aisleRole === "single") && (
                       <span className="aisle-label">{cell.aisleLabel}</span>
                     )}

@@ -1,6 +1,6 @@
 # Unitrix Warehouse Layout
 
-Interactive multi-user warehouse mapping app for assigning stock to colour-coded grid areas.
+Interactive multi-user warehouse mapping app for assigning stock to colour-coded box slots on the Heston warehouse layout.
 
 ## Run locally
 
@@ -23,16 +23,17 @@ The first run creates two starter accounts:
 - Admin: `admin` / `Unitrix2026!`
 - Assistant: `assistant` / `Warehouse2026!`
 
-Admins can resize/reset/import layouts, lock protected cells, and manage users. Assistants can add/remove selected stock cells and update stock details, but locked cells, warehouse name, and grid size are admin-only.
+Admins can resize/reset/import layouts, edit the Heston base layout, lock protected cells, and manage users. Assistants can add/remove selected stock cells and update stock details, but warehouse structure, locked cells, warehouse name, and grid size are admin-only.
 
 ## Features
 
 - Drag-select warehouse grid cells, with mobile tap-to-add/remove selection and quick row/column selection
 - Undo the last map/layout edit from the current session
 - Zoomable `/map-image` page for viewing the whole warehouse as a visual canvas on mobile or PC
-- Copy and paste selected stock and aisle cell patterns to another part of the grid
-- Admin-only aisle marking for selected cells with vertical or horizontal lanes, labels, custom colours, and black endpoint blocks
-- Select a whole saved aisle again from any selected aisle cell
+- Heston base layout rebuilt from the warehouse plan, with one grid cell representing one box slot
+- Admin-only base layout editor for overhead storage, behind-aisle storage, aisles, pillars, unusable space, entrances/exits, corridors, and room sections
+- Copy and paste selected stock cells and admin-only base layout structure to another part of the grid
+- Structural cells are colour-coded to match the plan: orange aisles, black pillars, grey overhead storage, blue behind-aisle storage, yellow unusable space, green exits, and purple corridor
 - Mobile quick search, SKU/barcode entry, camera-image scan fallback, and stock move workflow
 - Assign stock name, SKU, quantity, and colour
 - Search stock or SKU

@@ -640,7 +640,8 @@ select:disabled {
   margin-top: 10px;
 }
 
-.aisle-tools {
+.aisle-tools,
+.base-layout-tools {
   display: grid;
   gap: 10px;
   margin-top: 14px;
@@ -650,8 +651,13 @@ select:disabled {
   border-radius: 8px;
 }
 
-.aisle-tools .field {
+.aisle-tools .field,
+.base-layout-tools .field {
   margin-top: 0;
+}
+
+.compact-heading {
+  margin-bottom: 0;
 }
 
 .compact-toggle {
@@ -887,6 +893,72 @@ select:disabled {
   border-radius: 0;
   outline: 0;
   overflow: hidden;
+}
+
+.cell.base-overhead {
+  background: #d9dddc;
+}
+
+.cell.base-behind {
+  color: #ffffff;
+  background: #2f80ed;
+}
+
+.cell.base-aisle {
+  background: #f4a300;
+  border-color: #da8f00;
+}
+
+.cell.base-pillar {
+  color: #ffffff;
+  background: #050505;
+  border-color: #050505;
+}
+
+.cell.base-unusable {
+  background: #f2d23b;
+  border-color: #d4b725;
+}
+
+.cell.base-entrance {
+  color: #ffffff;
+  background: #2f8d57;
+  border-color: #236d43;
+}
+
+.cell.base-corridor {
+  color: #ffffff;
+  background: #8e44ad;
+  border-color: #73338d;
+}
+
+.cell.base-retail {
+  background: #f6eef7;
+  border-color: #dfcbe5;
+}
+
+.cell.base-office {
+  background: #e7efe8;
+  border-color: #c9d8cc;
+}
+
+.cell.base-utility {
+  background: #fff176;
+  border-color: #dfcf4d;
+}
+
+.cell.base-wc {
+  background: #f8fbff;
+  border-color: #cfdae8;
+}
+
+.cell.base-kitchen {
+  background: #f2e4d6;
+  border-color: #d8bfaa;
+}
+
+.cell.structural strong {
+  font-size: 8px;
 }
 
 .cell.locked {

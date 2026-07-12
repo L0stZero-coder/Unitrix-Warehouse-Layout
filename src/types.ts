@@ -33,11 +33,33 @@ export type AisleCell = {
   groupId: string;
 };
 
+export type BaseCellType =
+  | "storage"
+  | "overhead"
+  | "behind"
+  | "aisle"
+  | "pillar"
+  | "unusable"
+  | "entrance"
+  | "corridor"
+  | "retail"
+  | "office"
+  | "utility"
+  | "wc"
+  | "kitchen";
+
+export type BaseCell = {
+  type: BaseCellType;
+  label: string;
+};
+
 export type WarehouseLayout = {
   version: 1;
+  baseLayoutId: string;
   warehouseName: string;
   rows: number;
   cols: number;
+  baseCells: Record<string, BaseCell>;
   cells: Record<string, string>;
   lockedCells: Record<string, true>;
   aisleCells: Record<string, AisleCell>;
